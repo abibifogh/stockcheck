@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { can, state } from '../app.js';
 import { fmtDay, fmtMoney, fmtNum, h, mount, toast, todayISO } from '../util.js';
 import { card, categoryBar, exportButton, inCategory, more, pageTabs, statTile, table } from './components.js';
+import { resetToZero } from './store.js';
 
 const STATUS_PILL = {
   negative: ['bad', 'Negative'],
@@ -103,7 +104,7 @@ export async function renderStock(params) {
           render: () => reorderCard(reorder, groupBy, groupValue)
             || card(null, {}, h('p.muted', { style: { margin: 0 } }, 'Everything is above its par level.')),
         },
-        { id: 'all', label: 'All stock', render: () => allCard(rows, data.asOf, category, groupBy, groupValue) },
+        { id: 'all', label: 'All stock', render: () => allCard(rows, data.asOf, category, groupBy, groupValue, reload) },
         {
           id: 'counts',
           label: 'Counts',
@@ -171,7 +172,10 @@ function shrinkageCard(shrinkage, groupBy) {
     : null;
 }
 
-function allCard(rows, asOf, category, groupBy, groupValue) {
+function allCard(rows, asOf, category, groupBy, groupValue, reload) {
+  // Setting a line to zero is an administrator's call, and only for today:
+  // a reset lands as an accepted count dated today.
+  const canReset = can('users') && asOf === todayISO();
   return card('Full stock position', {
     note: category ? `${category} · as at ${fmtDay(asOf)}` : `As at ${fmtDay(asOf)}`,
     wide: true,
@@ -185,7 +189,17 @@ function allCard(rows, asOf, category, groupBy, groupValue) {
       { key: 'daysCover', label: 'Days cover', align: 'right', format: (v) => (v == null ? '—' : fmtNum(v, 1)) },
       { key: 'parLevel', label: 'Par', align: 'right', format: (v, r) => (v ? `${fmtNum(v, 2)} ${r.unit}` : '—') },
       { key: 'status', label: 'Status', format: (v) => h(`span.pill.${STATUS_PILL[v][0]}`, STATUS_PILL[v][1]) },
-    ], rows, {
+      canReset ? {
+        key: 'ingredientId',
+        label: '',
+        align: 'right',
+        format: (id, r) => (r.stock !== 0
+          ? h('button.row-action.danger', {
+            onclick: () => resetToZero('kitchen', { id, name: r.name, unit: r.unit, stock: r.stock }, reload),
+          }, 'Reset to 0')
+          : null),
+      } : null,
+    ].filter(Boolean), rows, {
       groupBy,
       groupSummary: groupValue,
       empty: category ? `Nothing in ${category}.` : 'No active ingredients yet.',

@@ -438,6 +438,11 @@ How it behaves:
   part of an item off the storeroom's shelf, with a reason, valued at the last
   price paid. It leaves the storeroom and reaches nothing else: not the
   kitchen, not the cost of breakfast. Needs update `0027_store_scraps.sql`.
+- **Reset to 0** (administrators, one line at a time): *Stock → All stock*
+  sets an item's kitchen stock to zero as an accepted count dated today, so
+  the next morning sheet draws from zero; *Storeroom → Stock* sets the
+  storeroom's figure to zero from above or below. Neither touches the other
+  side. The storeroom reset needs update `0027_store_scraps.sql`.
 - **Receiving**: the kitchen taps *Got it all*, or *Something's wrong* and
   enters what actually arrived. The kitchen's stock follows what it received,
   and the difference is flagged to the manager. Anything not confirmed within

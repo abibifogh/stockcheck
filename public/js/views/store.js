@@ -266,8 +266,8 @@ export async function renderStore(params = {}) {
 
 function stockTable(items, reload) {
   const rows = items.filter((i) => i.active && (i.requestable || i.stock !== 0));
-  // Writing stock off is an administrator's call (Setup), not the storekeeper's.
-  const canScrap = can('setup');
+  // Writing stock off is an administrator's call, not the storekeeper's.
+  const canScrap = can('users');
   const anyScrapped = rows.some((r) => r.scrapped > 0);
   return h('section.card', { style: { margin: 0 } },
     h('div.card-head', h('h2', 'In the storeroom'),
@@ -287,10 +287,33 @@ function stockTable(items, reload) {
         key: 'id',
         label: '',
         align: 'right',
-        format: (_, r) => (r.stock > 0 ? h('button.row-action.danger', { onclick: () => scrapDialog(r, reload) }, 'Scrap') : null),
+        format: (_, r) => h('div.btn-row', { style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          r.stock > 0 ? h('button.row-action.danger', { onclick: () => scrapDialog(r, reload) }, 'Scrap') : null,
+          r.stock !== 0 ? h('button.row-action.danger', { onclick: () => resetToZero('store', r, reload) }, 'Reset to 0') : null),
       } : null,
     ].filter(Boolean), rows, { sortable: true, empty: 'Nothing is kept in the storeroom yet. Choose what can be asked for under Setup.' }),
   );
+}
+
+/**
+ * Set one line to zero, in the storeroom or the kitchen. An administrator's
+ * job, one item at a time, with an optional reason.
+ */
+export async function resetToZero(where, item, reload) {
+  const place = where === 'store' ? 'the storeroom' : 'the kitchen';
+  const reason = window.prompt(
+    `Reset ${item.name} in ${place} to zero?\n\nIt shows ${fmtNum(item.stock, 2)} ${item.unit} now. `
+    + 'This sets it to 0 and is recorded with your name.\n\nReason (optional):',
+    '',
+  );
+  if (reason === null) return;
+  try {
+    await api.resetStock({ ingredient_id: item.id, where, reason: reason.trim() || undefined });
+    toast(`${item.name} in ${place} is now 0`, 'good');
+    reload();
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
 }
 
 /**

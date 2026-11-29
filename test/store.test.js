@@ -8,9 +8,9 @@ import { departmentsOf, storeStock } from '../src/lib/store.js';
 import { createDelivery } from '../src/routes/catalog.js';
 import {
   approveRequest, cancelRequest, catalog, createRequest, declineRequest, issueRequest, listRequests, receiveRequest, report,
-  scrapStock,
+  resetStock, scrapStock,
 } from '../src/routes/store.js';
-import { todayIn } from '../src/util/dates.js';
+import { addDays, todayIn } from '../src/util/dates.js';
 
 /**
  * The storeroom.
@@ -635,4 +635,55 @@ test('scrapping is limited to what the storeroom holds, and needs a reason', asy
   await assert.rejects(scrap(db, { ingredient_id: 900, qty: 0, reason: 'x' }), /Quantity/);
   // Dish soap: none on the shelf.
   await assert.rejects(scrap(db, { ingredient_id: 951, qty: 1, reason: 'x' }), /no Dish soap/);
+});
+
+// -------------------------------------------------------- reset to zero --
+
+const reset = (db, body) => resetStock(ctx(db, ADMIN, { body }));
+
+test('the kitchen is reset to zero as an accepted count today, and draws from 0 after', async () => {
+  const { sqlite, db } = database();
+  // The kitchen has used milk it was never issued: below zero.
+  sqlite.exec(`INSERT INTO service_days (day, inhouse_guests, outside_guests, outsider_fee, submitted_at)
+               VALUES ('${addDays(TODAY, -1)}', 10, 0, 0, datetime('now'));
+               INSERT INTO usage (day, ingredient_id, qty) VALUES ('${addDays(TODAY, -1)}', 900, 7);`);
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, TODAY), -7);
+
+  const { from } = await (await reset(db, { ingredient_id: 900, where: 'kitchen', reason: 'Starting afresh' })).json();
+  assert.equal(from, -7);
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, TODAY), 0);
+
+  const count = sqlite.prepare('SELECT counted_qty, status, reviewed_by, note FROM stock_counts WHERE ingredient_id = 900').get();
+  assert.equal(count.counted_qty, 0);
+  assert.equal(count.status, 'approved');
+  assert.equal(count.reviewed_by, 'Abena');
+  assert.match(count.note, /Reset to zero by an administrator: Starting afresh/);
+
+  // Tomorrow's sheet draws from zero.
+  sqlite.exec(`INSERT INTO usage (day, ingredient_id, qty) VALUES ('${addDays(TODAY, 1)}', 900, 2);`);
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, addDays(TODAY, 1)), -2);
+  assert.equal((await storeStock(db)).find((i) => i.id === 900).stock, 36, 'the storeroom is not touched');
+});
+
+test('the storeroom is reset to zero from above or below', async () => {
+  const { sqlite, db } = database();
+  const up = await (await reset(db, { ingredient_id: 900, where: 'store' })).json();
+  assert.equal(up.from, 36);
+  assert.equal(up.item.stock, 0);
+
+  // Issued more than it held: below zero, and set back to 0.
+  sqlite.exec(`INSERT INTO store_requests (id, requested_by, status, issued_at) VALUES (50, 'Ama', 'issued', datetime('now'));
+               INSERT INTO store_request_lines (request_id, ingredient_id, asked, issued, unit_cost) VALUES (50, 901, 12, 12, 15);`);
+  assert.equal((await storeStock(db)).find((i) => i.id === 901).stock, -3);
+  const down = await (await reset(db, { ingredient_id: 901, where: 'store', reason: 'Recount' })).json();
+  assert.equal(down.item.stock, 0);
+
+  const notes = sqlite.prepare('SELECT qty, reason FROM store_scraps ORDER BY id').all().map((r) => [r.qty, r.reason]);
+  assert.deepEqual(notes, [[36, 'Reset to zero'], [-3, 'Reset to zero: Recount']]);
+});
+
+test('a line already at zero is left alone, and the place must be named', async () => {
+  const { db } = database();
+  await assert.rejects(reset(db, { ingredient_id: 951, where: 'store' }), /already at zero in the storeroom/);
+  await assert.rejects(reset(db, { ingredient_id: 900 }), /kitchen or the storeroom/);
 });
