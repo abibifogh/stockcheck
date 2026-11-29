@@ -51,7 +51,7 @@ export async function renderStore(params = {}) {
       ),
       tab === 'waiting' ? waitingList() : null,
       tab === 'done' ? doneList() : null,
-      tab === 'stock' ? stockTable(stock.items) : null,
+      tab === 'stock' ? stockTable(stock.items, () => reload({ tab: 'stock' })) : null,
     );
   }
 
@@ -264,19 +264,77 @@ export async function renderStore(params = {}) {
   return host;
 }
 
-function stockTable(items) {
+function stockTable(items, reload) {
   const rows = items.filter((i) => i.active && (i.requestable || i.stock !== 0));
+  // Writing stock off is an administrator's call (Setup), not the storekeeper's.
+  const canScrap = can('setup');
+  const anyScrapped = rows.some((r) => r.scrapped > 0);
   return h('section.card', { style: { margin: 0 } },
     h('div.card-head', h('h2', 'In the storeroom'),
-      h('span.card-note', 'At the start, plus deliveries into the storeroom, less what was issued')),
+      h('span.card-note', anyScrapped
+        ? 'At the start, plus deliveries in, less what was issued and scrapped'
+        : 'At the start, plus deliveries into the storeroom, less what was issued')),
     table([
       { key: 'name', label: 'Item', format: (v, r) => h('div', h('div', v, r.kind === 'supply' ? h('span.pill', { style: { marginLeft: '.35rem' } }, 'supply') : null), h('small.muted', r.category)) },
       { key: 'stock', label: 'In store', align: 'right', format: (v, r) => h('b', { style: { color: r.low ? 'var(--warn)' : null } }, `${fmtNum(v, 2)} ${r.unit}`) },
       { key: 'par', label: 'Par', align: 'right', format: (v) => (v ? fmtNum(v, 2) : h('span.muted', '—')) },
       { key: 'delivered', label: 'Delivered in', align: 'right', format: (v) => fmtNum(v, 2) },
       { key: 'issued', label: 'Issued out', align: 'right', format: (v) => fmtNum(v, 2) },
+      anyScrapped ? { key: 'scrapped', label: 'Scrapped', align: 'right', format: (v) => (v ? fmtNum(v, 2) : h('span.muted', '—')) } : null,
       { key: 'value', label: 'Value', align: 'right', format: (v) => fmtMoney(v, { withSymbol: false }) },
       { key: 'low', label: '', format: (v, r) => (v ? h('span.pill.warn', r.stock <= 0 ? 'none left' : 'low') : null) },
-    ], rows, { sortable: true, empty: 'Nothing is kept in the storeroom yet. Choose what can be asked for under Setup.' }),
+      canScrap ? {
+        key: 'id',
+        label: '',
+        align: 'right',
+        format: (_, r) => (r.stock > 0 ? h('button.row-action.danger', { onclick: () => scrapDialog(r, reload) }, 'Scrap') : null),
+      } : null,
+    ].filter(Boolean), rows, { sortable: true, empty: 'Nothing is kept in the storeroom yet. Choose what can be asked for under Setup.' }),
   );
+}
+
+/**
+ * Scrap all of an item, or some of it, with the reason. It leaves the
+ * storeroom and goes nowhere else: not to the kitchen, not into breakfast.
+ */
+function scrapDialog(item, reload) {
+  const amount = h('input', {
+    type: 'number', min: 0, step: 'any', max: item.stock, value: item.stock, inputmode: 'decimal',
+  });
+  const reason = h('input', { type: 'text', placeholder: 'Spoiled, broken, went straight to the kitchen…', maxlength: 200 });
+  const worth = h('p.muted', { style: { fontSize: '.85rem', margin: '.2rem 0 0' } });
+  const paint = () => {
+    const n = Number(amount.value) || 0;
+    worth.textContent = `${fmtNum(n, 2)} ${item.unit} worth ${fmtMoney(n * (item.unitCost || 0))} at the last price paid. `
+      + `${fmtNum(Math.max(item.stock - n, 0), 2)} ${item.unit} would stay in the storeroom.`;
+  };
+  amount.addEventListener('input', paint);
+  paint();
+
+  modal(`Scrap ${item.name}`, [
+    h('p.muted', { style: { fontSize: '.88rem', marginTop: 0 } },
+      `The storeroom holds ${fmtNum(item.stock, 2)} ${item.unit}. What is scrapped leaves the storeroom and goes nowhere else.`),
+    h('label.field', h('span', `How much (${item.unit})`),
+      h('div', { style: { display: 'flex', gap: '.5rem' } },
+        amount,
+        h('button', { type: 'button', style: { whiteSpace: 'nowrap', flex: 'none' }, onclick: () => { amount.value = item.stock; paint(); } }, `All ${fmtNum(item.stock, 2)}`))),
+    worth,
+    h('label.field', h('span', 'Why'), reason),
+  ], async (event, dialog) => {
+    const n = Number(amount.value);
+    if (!(n > 0)) { toast('Enter how much to scrap', 'bad'); amount.focus(); return; }
+    if (n > item.stock + 1e-9) { toast(`The storeroom only holds ${fmtNum(item.stock, 2)} ${item.unit}`, 'bad'); return; }
+    if (!reason.value.trim()) { toast('Say why, so the record makes sense later', 'bad'); reason.focus(); return; }
+    if (!window.confirm(`Scrap ${fmtNum(n, 2)} ${item.unit} of ${item.name}? This cannot be undone from the screen.`)) return;
+    event.target.disabled = true;
+    try {
+      await api.scrapStock({ ingredient_id: item.id, qty: n, reason: reason.value.trim() });
+      dialog.close();
+      toast(`${fmtNum(n, 2)} ${item.unit} of ${item.name} scrapped`, 'good');
+      reload();
+    } catch (err) {
+      toast(err.message, 'bad');
+      event.target.disabled = false;
+    }
+  }, { saveLabel: 'Scrap' });
 }

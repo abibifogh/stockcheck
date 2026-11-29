@@ -152,7 +152,7 @@ function itemDialog(existing, categories, units, onSaved) {
   const kind = h('select',
     h('option', { value: 'food', selected: (value.kind ?? 'food') !== 'supply' }, 'Breakfast food'),
     h('option', { value: 'supply', selected: value.kind === 'supply' }, 'Supply (tissue, soap…)'));
-  const requestable = h('select', yesNo(value.requestable !== 0, 'Can be asked for', 'Not kept there'));
+  const requestable = h('select', yesNo(value.requestable !== 0, 'Can be asked for', 'Go straight to the kitchen'));
   const storeOpening = h('input', { type: 'number', min: 0, step: '0.1', value: value.store_opening ?? 0 });
   const storePar = h('input', { type: 'number', min: 0, step: '0.1', value: value.store_par ?? 0 });
 
@@ -235,7 +235,7 @@ function itemDialog(existing, categories, units, onSaved) {
     hasStore ? h('h3.form-section', 'Storeroom') : null,
     hasStore ? h('div.field-row',
       field('What it is', kind, 'Supplies never count in breakfast cost'),
-      field('Storeroom', requestable),
+      field('Storeroom', requestable, 'Straight to the kitchen: every delivery of it goes there'),
       field('In the storeroom at the start', storeOpening),
       field('Storeroom par level', storePar)) : null,
 

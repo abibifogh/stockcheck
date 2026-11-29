@@ -598,6 +598,52 @@ export async function stock(ctx) {
   return guarded(async () => json({ items: await storeStock(ctx.db) }));
 }
 
+/**
+ * Write stock off the storeroom's shelf: all of an item, or some of it.
+ *
+ * Body: { ingredient_id, qty, reason }. An administrator's job (Setup), with
+ * a reason every time, because a scrap makes stock disappear and nothing else
+ * records that it was ever there. It cannot take more than the storeroom
+ * holds: scrapping is for stock that is on the book, not for squaring a
+ * negative one.
+ */
+export async function scrapStock(ctx) {
+  const body = await readJson(ctx.request);
+  return guarded(async () => {
+    const id = Number(body.ingredient_id);
+    const reason = str(body.reason, 'Reason', { max: 200, required: true });
+    const items = await storeStock(ctx.db);
+    const item = items.find((i) => i.id === id);
+    if (!item) throw badRequest('That item no longer exists. Reload and try again.');
+    if (item.stock <= 0) throw badRequest(`There is no ${item.name} in the storeroom to scrap.`);
+    const amount = qty(num(body.qty, 'Quantity', { min: 0.0001, max: 1e6, required: true }));
+    if (amount > item.stock + 1e-9) {
+      throw badRequest(`The storeroom holds ${item.stock} ${item.unit} of ${item.name}. Scrap that much at most.`);
+    }
+
+    const settings = await readSettings(ctx.db);
+    const day = todayIn(settings.timezone || 'UTC');
+    const unitCost = Number(item.unitCost) || 0;
+    try {
+      await ctx.db.batch([
+        ctx.db.prepare(
+          `INSERT INTO store_scraps (ingredient_id, qty, unit_cost, reason, day, scrapped_by)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(id, amount, unitCost, reason, day, ctx.session.user.name),
+        audit(ctx, 'store.scrap', item.name, { qty: amount, unit: item.unit, value: money(amount * unitCost), reason }),
+      ]);
+    } catch (err) {
+      if (isMissingTable(err)) {
+        throw new HttpError(409, 'Scrapping needs a database update that has not been run yet: '
+          + '0027_store_scraps.sql. Run it from the Breakfast database button, then try again.');
+      }
+      throw err;
+    }
+    const after = (await storeStock(ctx.db)).find((i) => i.id === id);
+    return json({ item: after, scrapped: amount, value: money(amount * unitCost) }, { status: 201 });
+  });
+}
+
 const median = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);

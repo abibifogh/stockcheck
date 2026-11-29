@@ -104,6 +104,7 @@ export const api = {
   approveStoreRequest: (id) => request(`/api/store/requests/${id}/approve`, { method: 'POST', body: {} }),
   receiveStoreRequest: (id, body = {}) => request(`/api/store/requests/${id}/receive`, { method: 'POST', body }),
   storeStock: () => request('/api/store/stock'),
+  scrapStock: (body) => request('/api/store/scrap', { method: 'POST', body }),
   storeReport: (from, to) => request(`/api/store/report?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}`),
 
   odooStatus: () => request('/api/odoo/status'),

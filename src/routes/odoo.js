@@ -3,7 +3,7 @@ import {
 } from '../lib/http.js';
 import { assertDayWritable } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
-import { deliveryLocation } from '../lib/store.js';
+import { deliveryPlacer } from '../lib/store.js';
 import {
   MAX_ORDERS, OdooError, configProblem, odooConfig, parsePoNumbers, readOrders, testConnection,
 } from '../lib/odoo.js';
@@ -351,7 +351,7 @@ export async function importOrders(ctx) {
     await writeMappings(ctx.db, body.mappings, ctx.session.user.name);
     // Odoo orders are deliveries like any other: into the storeroom, unless
     // the screen said straight to the kitchen.
-    const location = await deliveryLocation(ctx.db, body.location);
+    const placeOf = await deliveryPlacer(ctx.db, body.location);
     const { orders, unknown } = await examine(ctx, names);
 
     const statements = [];
@@ -408,7 +408,7 @@ export async function importOrders(ctx) {
           uom: line.uom,
           po: order.name,
           lineId: line.lineId,
-          location,
+          location: placeOf(line.ingredient.id),
         }));
         const value = line.convertedQty * line.unitCost;
         owners.push({ result, value });

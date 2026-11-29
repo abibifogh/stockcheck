@@ -403,7 +403,9 @@ storeroom issues to it.
    the breakfast sheet or in the cost per guest. For every item, enter what is
    on the storeroom's shelf today (*In the storeroom at the start*) and a
    storeroom par level. Anything the storeroom never holds — bread delivered
-   to the kitchen door — set to *Not kept in the storeroom*.
+   to the kitchen door — set *Storeroom* to *Go straight to the kitchen*: every
+   delivery of it, typed in or from Odoo, then goes to the kitchen whatever
+   *Deliveries go* says.
 3. **Setup → Storeroom**: the departments that may ask, one per line. The
    first is the breakfast kitchen. *Deliveries go* is set to the storeroom.
 4. **Users & data**: give the storekeeper the **Storekeeper** role
@@ -432,6 +434,10 @@ How it behaves:
   *Straight to the storeroom* to skip approval.
 - **Cost**: an issue is valued at the price last paid for the item, fixed on
   the day it is issued.
+- **Scrapping** (administrators, *Storeroom → Stock → Scrap*): writes all or
+  part of an item off the storeroom's shelf, with a reason, valued at the last
+  price paid. It leaves the storeroom and reaches nothing else: not the
+  kitchen, not the cost of breakfast. Needs update `0027_store_scraps.sql`.
 - **Receiving**: the kitchen taps *Got it all*, or *Something's wrong* and
   enters what actually arrived. The kitchen's stock follows what it received,
   and the difference is flagged to the manager. Anything not confirmed within

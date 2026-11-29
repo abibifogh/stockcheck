@@ -106,6 +106,8 @@ const ROUTES = [
   ['POST', '/api/store/requests/:id/approve', 'store_approve', store.approveRequest],
   ['POST', '/api/store/requests/:id/receive', 'store_request', store.receiveRequest],
   ['GET', '/api/store/stock', ['store_issue', 'reports', 'setup'], store.stock],
+  // Writing stock off is an administrator's decision, not the storekeeper's.
+  ['POST', '/api/store/scrap', 'setup', store.scrapStock],
   ['GET', '/api/store/report', ['store_issue', 'reports'], store.report],
 
   // Purchases read out of Odoo by PO number. Reading Odoo and recording what it
