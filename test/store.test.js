@@ -687,3 +687,44 @@ test('a line already at zero is left alone, and the place must be named', async 
   await assert.rejects(reset(db, { ingredient_id: 951, where: 'store' }), /already at zero in the storeroom/);
   await assert.rejects(reset(db, { ingredient_id: 900 }), /kitchen or the storeroom/);
 });
+
+// ------------------------------------------------------ several at once --
+
+test('several lines are reset in one go, and those already at zero are skipped', async () => {
+  const { sqlite, db } = database();
+  const kitchen = await (await reset(db, { ingredient_ids: [900, 901, 951], where: 'store', reason: 'Starting afresh' })).json();
+  assert.deepEqual(kitchen.reset.map((r) => [r.name, r.from]), [['Fresh milk', 36], ['Sugar', 9]]);
+  assert.deepEqual(kitchen.skipped.map((r) => [r.name, r.why]), [['Dish soap', 'already at zero']]);
+  const store = await storeStock(db);
+  assert.equal(store.find((i) => i.id === 900).stock, 0);
+  assert.equal(store.find((i) => i.id === 901).stock, 0);
+
+  sqlite.exec(`INSERT INTO usage (day, ingredient_id, qty) VALUES ('${addDays(TODAY, -1)}', 900, 3), ('${addDays(TODAY, -1)}', 901, 1);`);
+  const k = await (await reset(db, { ingredient_ids: [900, 901], where: 'kitchen' })).json();
+  assert.equal(k.reset.length, 2);
+  const ds = await loadDataset(db);
+  assert.equal(ds.ledger.stockOn(900, TODAY), 0);
+  assert.equal(ds.ledger.stockOn(901, TODAY), 0);
+
+  const nothing = await (await reset(db, { ingredient_ids: [900, 901], where: 'kitchen' })).json();
+  assert.deepEqual(nothing.reset, [], 'a list with nothing left to do is not an error');
+  assert.equal(nothing.skipped.length, 2);
+});
+
+// --------------------------------------------- services and fees, not stock --
+
+test('a service or fee is paid for but never tracked as stock', async () => {
+  const { sqlite, db } = database();
+  sqlite.exec(`INSERT INTO ingredients (id, category_id, name, unit, kind, is_core, default_unit_cost)
+               VALUES (960, 90, 'Kayayo', 'trip', 'service', 0, 10);`);
+  await call(createDelivery, db, MANAGER, {
+    body: { day: TODAY, location: 'store', items: [{ ingredient_id: 960, qty: 2, unit_cost: 10 }] },
+  });
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM purchases WHERE ingredient_id = 960').get().n, 1, 'the fee is recorded as spent');
+
+  assert.ok(!(await storeStock(db)).some((i) => i.id === 960), 'not on the storeroom’s shelf');
+  const ds = await loadDataset(db);
+  assert.ok(!ds.ingredients.some((i) => i.id === 960), 'not in the kitchen’s stock or the cost of breakfast');
+  assert.ok(!(await call(catalog, db, COOK)).items.some((i) => i.id === 960), 'and nobody can ask the storeroom for it');
+  await assert.rejects(createRequest(ctx(db, COOK, { body: { lines: [{ ingredient_id: 960, qty: 1 }] } })), /can no longer be asked for/);
+});

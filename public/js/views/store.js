@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { can } from '../app.js';
 import { fmtMoney, fmtNum, h, mount, toast } from '../util.js';
-import { emptyState, modal, table } from './components.js';
+import { bulkSelect, emptyState, modal, table } from './components.js';
 import { minutes, statusPill, timeOf } from './store-common.js';
 
 /**
@@ -269,12 +269,64 @@ function stockTable(items, reload) {
   // Writing stock off is an administrator's call, not the storekeeper's.
   const canScrap = can('users');
   const anyScrapped = rows.some((r) => r.scrapped > 0);
+  const listOf = (items) => items.slice(0, 8).map((r) => `• ${r.name}: ${fmtNum(r.stock, 2)} ${r.unit}`).join('\n')
+    + (items.length > 8 ? `\n…and ${items.length - 8} more` : '');
+  const pick = canScrap ? bulkSelect({
+    key: (r) => r.id,
+    actions: [
+      {
+        label: 'Scrap all',
+        run: async (picked) => {
+          const held = picked.filter((r) => r.stock > 0);
+          if (!held.length) { toast('Nothing ticked has stock to scrap'); return true; }
+          const reason = window.prompt(`Scrap everything the storeroom holds of ${held.length} `
+            + `${held.length === 1 ? 'item' : 'items'}?\n\n${listOf(held)}\n\nWhy? (needed)`, '');
+          if (reason === null) return false;
+          if (!reason.trim()) { toast('Say why, so the record makes sense later', 'bad'); return false; }
+          let done = 0;
+          for (const r of held) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await api.scrapStock({ ingredient_id: r.id, qty: r.stock, reason: reason.trim() });
+              done += 1;
+            } catch (err) {
+              toast(`${r.name}: ${err.message}`, 'bad');
+            }
+          }
+          if (done) toast(`${done} ${done === 1 ? 'item' : 'items'} scrapped`, 'good');
+          reload();
+          return true;
+        },
+      },
+      {
+        label: 'Reset to 0',
+        danger: true,
+        run: async (picked) => {
+          const live = picked.filter((r) => r.stock !== 0);
+          if (!live.length) { toast('Everything ticked is already at zero'); return true; }
+          const reason = window.prompt(`Reset ${live.length} ${live.length === 1 ? 'item' : 'items'} in the storeroom `
+            + `to zero?\n\n${listOf(live)}\n\nRecorded with your name. Reason (optional):`, '');
+          if (reason === null) return false;
+          try {
+            const result = await api.resetStock({ ingredient_ids: live.map((r) => r.id), where: 'store', reason: reason.trim() || undefined });
+            toast(`${result.reset.length} ${result.reset.length === 1 ? 'item' : 'items'} in the storeroom set to 0`, 'good');
+            reload();
+          } catch (err) {
+            toast(err.message, 'bad');
+            return false;
+          }
+          return true;
+        },
+      },
+    ],
+  }) : null;
   return h('section.card', { style: { margin: 0 } },
     h('div.card-head', h('h2', 'In the storeroom'),
       h('span.card-note', anyScrapped
         ? 'At the start, plus deliveries in, less what was issued and scrapped'
         : 'At the start, plus deliveries into the storeroom, less what was issued')),
     table([
+      pick ? pick.column(rows) : null,
       { key: 'name', label: 'Item', format: (v, r) => h('div', h('div', v, r.kind === 'supply' ? h('span.pill', { style: { marginLeft: '.35rem' } }, 'supply') : null), h('small.muted', r.category)) },
       { key: 'stock', label: 'In store', align: 'right', format: (v, r) => h('b', { style: { color: r.low ? 'var(--warn)' : null } }, `${fmtNum(v, 2)} ${r.unit}`) },
       { key: 'par', label: 'Par', align: 'right', format: (v) => (v ? fmtNum(v, 2) : h('span.muted', '—')) },
@@ -292,6 +344,7 @@ function stockTable(items, reload) {
           r.stock !== 0 ? h('button.row-action.danger', { onclick: () => resetToZero('store', r, reload) }, 'Reset to 0') : null),
       } : null,
     ].filter(Boolean), rows, { sortable: true, empty: 'Nothing is kept in the storeroom yet. Choose what can be asked for under Setup.' }),
+    pick ? pick.bar : null,
   );
 }
 

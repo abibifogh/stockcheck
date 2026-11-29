@@ -71,6 +71,7 @@ function itemsTab(ingredients, categories, units, reload) {
     if (!i.is_core) out.push(h('span.pill', 'occasional'));
     if (i.is_produced) out.push(h('span.pill.info', i.is_bistro ? 'bakery · bistro' : 'bakery'));
     if (i.kind === 'supply') out.push(h('span.pill', 'supply'));
+    if (i.kind === 'service') out.push(h('span.pill', 'not stock'));
     if (!i.active) out.push(h('span.pill.warn', 'retired'));
     return out.length ? h('span.tag-row', out) : null;
   };
@@ -150,8 +151,9 @@ function itemDialog(existing, categories, units, onSaved) {
   // The storeroom's questions exist only once its database update has run.
   const hasStore = 'deliveries_to' in (state.settings || {});
   const kind = h('select',
-    h('option', { value: 'food', selected: (value.kind ?? 'food') !== 'supply' }, 'Breakfast food'),
-    h('option', { value: 'supply', selected: value.kind === 'supply' }, 'Supply (tissue, soap…)'));
+    h('option', { value: 'food', selected: !['supply', 'service'].includes(value.kind) }, 'Breakfast food'),
+    h('option', { value: 'supply', selected: value.kind === 'supply' }, 'Supply (tissue, soap…)'),
+    h('option', { value: 'service', selected: value.kind === 'service' }, 'Service or fee (not stock)'));
   const requestable = h('select', yesNo(value.requestable !== 0, 'Can be asked for', 'Go straight to the kitchen'));
   const storeOpening = h('input', { type: 'number', min: 0, step: '0.1', value: value.store_opening ?? 0 });
   const storePar = h('input', { type: 'number', min: 0, step: '0.1', value: value.store_par ?? 0 });
@@ -234,7 +236,7 @@ function itemDialog(existing, categories, units, onSaved) {
 
     hasStore ? h('h3.form-section', 'Storeroom') : null,
     hasStore ? h('div.field-row',
-      field('What it is', kind, 'Supplies never count in breakfast cost'),
+      field('What it is', kind, 'Supplies and fees never count in breakfast cost; a fee is never stock'),
       field('Storeroom', requestable, 'Straight to the kitchen: every delivery of it goes there'),
       field('In the storeroom at the start', storeOpening),
       field('Storeroom par level', storePar)) : null,

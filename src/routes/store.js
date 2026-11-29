@@ -232,7 +232,7 @@ export async function createRequest(ctx) {
     if (wanted.size > 100) throw badRequest('That is a very long request. Split it into two.');
 
     const allowed = await ctx.db.prepare(
-      'SELECT id, name FROM ingredients WHERE active = 1 AND requestable = 1',
+      "SELECT id, name FROM ingredients WHERE active = 1 AND requestable = 1 AND COALESCE(kind, 'food') != 'service'",
     ).all();
     const names = new Map((allowed.results ?? []).map((r) => [r.id, r.name]));
     for (const id of wanted.keys()) {
@@ -805,11 +805,12 @@ export async function approveRequest(ctx, id) {
 }
 
 /**
- * Set one item's stock to zero, in the kitchen or the storeroom.
+ * Set items' stock to zero, in the kitchen or the storeroom.
  *
- * Body: { ingredient_id, where: 'kitchen' | 'store', reason }. An
- * administrator's job, one line at a time, so nothing is ever zeroed by a
- * slip of the thumb across a whole list.
+ * Body: { ingredient_id | ingredient_ids, where: 'kitchen' | 'store', reason }.
+ * An administrator's job, for one line or a chosen few. Asking for a single
+ * line that is already at zero is refused, so the person hears it; in a list,
+ * those lines are simply skipped and said so.
  *
  *  - The kitchen is set the way a physical count sets it: an accepted count of
  *    0 for today, recorded as a reset. It lands after today's movements, so
@@ -823,55 +824,99 @@ export async function approveRequest(ctx, id) {
 export async function resetStock(ctx) {
   const body = await readJson(ctx.request);
   return guarded(async () => {
-    const id = Number(body.ingredient_id);
+    const single = !Array.isArray(body.ingredient_ids);
+    const ids = [...new Set((single ? [body.ingredient_id] : body.ingredient_ids).map(Number))]
+      .filter((n) => Number.isInteger(n) && n > 0);
+    if (!ids.length) throw badRequest('Choose at least one item to reset.');
+    if (ids.length > 500) throw badRequest('That is a lot of items at once. Reset at most 500.');
     const where = body.where === 'kitchen' ? 'kitchen' : body.where === 'store' ? 'store' : null;
     if (!where) throw badRequest('Say which stock to reset: the kitchen or the storeroom.');
     const reason = str(body.reason, 'Reason', { max: 200, fallback: '' }) || 'Reset to zero';
     const settings = await readSettings(ctx.db);
     const day = todayIn(settings.timezone || 'UTC');
     const who = ctx.session.user.name;
+    const place = where === 'store' ? 'the storeroom' : 'the kitchen';
 
+    // What each line shows now, from the side being reset.
+    let lines;
     if (where === 'store') {
-      const item = (await storeStock(ctx.db)).find((i) => i.id === id);
-      if (!item) throw badRequest('That item no longer exists. Reload and try again.');
-      if (Math.abs(item.stock) < 1e-9) throw badRequest(`${item.name} is already at zero in the storeroom.`);
-      const unitCost = Number(item.unitCost) || 0;
-      try {
-        await ctx.db.batch([
-          ctx.db.prepare(
-            `INSERT INTO store_scraps (ingredient_id, qty, unit_cost, reason, day, scrapped_by)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          ).bind(id, item.stock, unitCost, reason === 'Reset to zero' ? reason : `Reset to zero: ${reason}`, day, who),
-          audit(ctx, 'store.reset', item.name, { from: item.stock, unit: item.unit, reason }),
-        ]);
-      } catch (err) {
-        if (isMissingTable(err)) {
-          throw new HttpError(409, 'Resetting the storeroom needs a database update that has not been run yet: '
-            + '0027_store_scraps.sql. Run it from the Breakfast database button, then try again.');
-        }
-        throw err;
-      }
-      const after = (await storeStock(ctx.db)).find((i) => i.id === id);
-      return json({ where, item: after, from: item.stock }, { status: 201 });
+      const items = new Map((await storeStock(ctx.db)).map((i) => [i.id, i]));
+      lines = ids.map((id) => {
+        const i = items.get(id);
+        return i ? { id, name: i.name, unit: i.unit, from: i.stock, unitCost: Number(i.unitCost) || 0 } : { id, missing: true };
+      });
+    } else {
+      const ds = await loadDataset(ctx.db);
+      lines = ids.map((id) => {
+        const i = ds.ingredientById.get(id);
+        return i
+          ? { id, name: i.name, unit: i.unit, from: Math.round(ds.ledger.stockOn(id, day) * 1000) / 1000 }
+          : { id, missing: true };
+      });
     }
 
-    // The kitchen.
-    const ds = await loadDataset(ctx.db);
-    const ingredient = ds.ingredientById.get(id);
-    if (!ingredient) throw badRequest('That item is not on the kitchen’s stock. Reload and try again.');
-    const from = Math.round(ds.ledger.stockOn(id, day) * 1000) / 1000;
-    if (Math.abs(from) < 1e-9) throw badRequest(`${ingredient.name} is already at zero in the kitchen.`);
-    await assertDayWritable(ctx.db, day);
-    await ctx.db.batch([
-      ctx.db.prepare(
-        `INSERT INTO stock_counts (day, ingredient_id, counted_qty, note, status, counted_by, reviewed_by, reviewed_at, review_note)
-         VALUES (?1, ?2, 0, ?3, 'approved', ?4, ?4, datetime('now'), ?3)
-         ON CONFLICT(day, ingredient_id) DO UPDATE SET
-           counted_qty = 0, note = ?3, status = 'approved', counted_by = ?4,
-           reviewed_by = ?4, reviewed_at = datetime('now'), review_note = ?3`,
-      ).bind(day, id, `Reset to zero by an administrator: ${reason}`, who),
-      audit(ctx, 'stock.reset', ingredient.name, { from, unit: ingredient.unit, day, reason }),
-    ]);
-    return json({ where, ingredient: { id, name: ingredient.name, unit: ingredient.unit }, from, day }, { status: 201 });
+    const skipped = [];
+    const todo = [];
+    for (const l of lines) {
+      if (l.missing) skipped.push({ id: l.id, why: 'no longer exists' });
+      else if (Math.abs(l.from) < 1e-9) skipped.push({ id: l.id, name: l.name, why: 'already at zero' });
+      else todo.push(l);
+    }
+    if (single && !todo.length) {
+      const s0 = skipped[0];
+      throw badRequest(s0.why === 'already at zero'
+        ? `${s0.name} is already at zero in ${place}.`
+        : where === 'kitchen' ? 'That item is not on the kitchen’s stock. Reload and try again.'
+          : 'That item no longer exists. Reload and try again.');
+    }
+    if (!todo.length) return json({ where, reset: [], skipped });
+
+    const statements = [];
+    if (where === 'store') {
+      const note = reason === 'Reset to zero' ? reason : `Reset to zero: ${reason}`;
+      for (const l of todo) {
+        statements.push(ctx.db.prepare(
+          `INSERT INTO store_scraps (ingredient_id, qty, unit_cost, reason, day, scrapped_by)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(l.id, l.from, l.unitCost, note, day, who));
+      }
+    } else {
+      await assertDayWritable(ctx.db, day);
+      const note = `Reset to zero by an administrator: ${reason}`;
+      for (const l of todo) {
+        statements.push(ctx.db.prepare(
+          `INSERT INTO stock_counts (day, ingredient_id, counted_qty, note, status, counted_by, reviewed_by, reviewed_at, review_note)
+           VALUES (?1, ?2, 0, ?3, 'approved', ?4, ?4, datetime('now'), ?3)
+           ON CONFLICT(day, ingredient_id) DO UPDATE SET
+             counted_qty = 0, note = ?3, status = 'approved', counted_by = ?4,
+             reviewed_by = ?4, reviewed_at = datetime('now'), review_note = ?3`,
+        ).bind(day, l.id, note, who));
+      }
+    }
+    statements.push(audit(ctx, where === 'store' ? 'store.reset' : 'stock.reset',
+      todo.length === 1 ? todo[0].name : `${todo.length} items`,
+      { day, reason, lines: todo.map((l) => ({ item: l.name, from: l.from, unit: l.unit })) }));
+
+    try {
+      await ctx.db.batch(statements);
+    } catch (err) {
+      if (where === 'store' && isMissingTable(err)) {
+        throw new HttpError(409, 'Resetting the storeroom needs a database update that has not been run yet: '
+          + '0027_store_scraps.sql. Run it from the Breakfast database button, then try again.');
+      }
+      throw err;
+    }
+
+    const reset = todo.map((l) => ({ id: l.id, name: l.name, unit: l.unit, from: l.from }));
+    // The shape a single reset always had, kept for anything that reads it.
+    if (single) {
+      const after = where === 'store' ? (await storeStock(ctx.db)).find((i) => i.id === todo[0].id) : undefined;
+      return json({
+        where, from: todo[0].from, day,
+        ...(where === 'store' ? { item: after } : { ingredient: { id: todo[0].id, name: todo[0].name, unit: todo[0].unit } }),
+        reset, skipped,
+      }, { status: 201 });
+    }
+    return json({ where, day, reset, skipped }, { status: 201 });
   });
 }

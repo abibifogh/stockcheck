@@ -443,6 +443,15 @@ How it behaves:
   the next morning sheet draws from zero; *Storeroom → Stock* sets the
   storeroom's figure to zero from above or below. Neither touches the other
   side. The storeroom reset needs update `0027_store_scraps.sql`.
+- **Several at once**: both lists have a tick box per row and one to tick
+  every row shown. A bar then offers *Count these* (kitchen: opens the count
+  form with those items) and *Reset to 0*, or *Scrap all* and *Reset to 0*
+  (storeroom). Lines already at zero are skipped.
+- **Services and fees** (*Setup → Items → What it is: Service or fee*), such as
+  a porter's (kayayo) fee: bought and paid for under Purchases like anything
+  else, but never stock. They are not on the morning sheet, in the kitchen's
+  or the storeroom's stock, in the order lists, in the cost of breakfast, or
+  on the list departments can ask the storeroom for.
 - **Receiving**: the kitchen taps *Got it all*, or *Something's wrong* and
   enters what actually arrived. The kitchen's stock follows what it received,
   and the difference is flagged to the manager. Anything not confirmed within

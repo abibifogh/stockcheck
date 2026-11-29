@@ -206,7 +206,9 @@ function ingredientFields(body, { partial = false } = {}) {
 async function saveStoreFields(ctx, id, body) {
   const keys = ['kind', 'requestable', 'store_opening', 'store_par'];
   if (!keys.some((k) => k in body)) return null;
-  const kind = body.kind === 'supply' ? 'supply' : 'food';
+  // food: eaten at breakfast. supply: kept and issued by the storeroom (tissue,
+  // soap). service: paid for, never stock at all (a porter's fee, transport).
+  const kind = ['supply', 'service'].includes(body.kind) ? body.kind : 'food';
   try {
     const row = await ctx.db.prepare(
       `UPDATE ingredients SET kind = ?, requestable = ?, store_opening = ?, store_par = ?

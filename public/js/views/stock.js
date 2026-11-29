@@ -1,7 +1,9 @@
 import { api } from '../api.js';
 import { can, state } from '../app.js';
 import { fmtDay, fmtMoney, fmtNum, h, mount, toast, todayISO } from '../util.js';
-import { card, categoryBar, exportButton, inCategory, more, pageTabs, statTile, table } from './components.js';
+import {
+  bulkSelect, card, categoryBar, exportButton, inCategory, more, pageTabs, statTile, table,
+} from './components.js';
 import { resetToZero } from './store.js';
 
 const STATUS_PILL = {
@@ -35,12 +37,20 @@ export async function renderStock(params) {
 
   // Built once and re-used on every repaint so a half-typed count is not lost
   // when somebody presses a category chip.
-  const countCard = card('Record a physical count', { note: 'Enter only what you actually counted' },
-    countForm(reload),
+  // Rebuilt with a list of items when "Count these" is chosen on All stock.
+  const makeCountCard = (preset = []) => card('Record a physical count', { note: 'Enter only what you actually counted' },
+    countForm(reload, preset),
     more('What happens to a count',
       h('p', 'A count does not change the figures on its own. It goes to an administrator, who sees what '
         + 'accepting it would do to each item and decides. Until then the book stands.')),
   );
+  let countCard = makeCountCard();
+  const countThese = (rows) => {
+    countCard = makeCountCard(rows.map((r) => r.ingredientId));
+    try { sessionStorage.setItem('bf.tab.stock', 'counts'); } catch { /* private mode */ }
+    paint();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const paint = () => {
     const rows = inCategory(data.rows, category);
@@ -104,7 +114,7 @@ export async function renderStock(params) {
           render: () => reorderCard(reorder, groupBy, groupValue)
             || card(null, {}, h('p.muted', { style: { margin: 0 } }, 'Everything is above its par level.')),
         },
-        { id: 'all', label: 'All stock', render: () => allCard(rows, data.asOf, category, groupBy, groupValue, reload) },
+        { id: 'all', label: 'All stock', render: () => allCard(rows, data.asOf, category, groupBy, groupValue, reload, countThese) },
         {
           id: 'counts',
           label: 'Counts',
@@ -172,15 +182,48 @@ function shrinkageCard(shrinkage, groupBy) {
     : null;
 }
 
-function allCard(rows, asOf, category, groupBy, groupValue, reload) {
+function allCard(rows, asOf, category, groupBy, groupValue, reload, countThese) {
   // Setting a line to zero is an administrator's call, and only for today:
   // a reset lands as an accepted count dated today.
   const canReset = can('users') && asOf === todayISO();
+  const pick = bulkSelect({
+    key: (r) => r.ingredientId,
+    actions: [
+      { label: 'Count these', run: (picked) => { countThese(picked); } },
+      canReset ? {
+        label: 'Reset to 0',
+        danger: true,
+        run: async (picked) => {
+          const live = picked.filter((r) => r.stock !== 0);
+          if (!live.length) { toast('Everything ticked is already at zero'); return true; }
+          const reason = window.prompt(
+            `Reset ${live.length} ${live.length === 1 ? 'item' : 'items'} in the kitchen to zero?\n\n`
+            + `${live.slice(0, 8).map((r) => `• ${r.name}: ${fmtNum(r.stock, 2)} ${r.unit}`).join('\n')}`
+            + `${live.length > 8 ? `\n…and ${live.length - 8} more` : ''}\n\nRecorded with your name. Reason (optional):`,
+            '',
+          );
+          if (reason === null) return false;
+          try {
+            const result = await api.resetStock({
+              ingredient_ids: live.map((r) => r.ingredientId), where: 'kitchen', reason: reason.trim() || undefined,
+            });
+            toast(`${result.reset.length} ${result.reset.length === 1 ? 'item' : 'items'} in the kitchen set to 0`, 'good');
+            reload();
+          } catch (err) {
+            toast(err.message, 'bad');
+            return false;
+          }
+          return true;
+        },
+      } : null,
+    ].filter(Boolean),
+  });
   return card('Full stock position', {
     note: category ? `${category} · as at ${fmtDay(asOf)}` : `As at ${fmtDay(asOf)}`,
     wide: true,
   },
     table([
+      pick.column(rows),
       { key: 'name', label: 'Ingredient', format: (v, r) => h('div', h('div', v), h('small.muted', r.categoryName)) },
       { key: 'stock', label: 'On hand', align: 'right', format: (v, r) => `${fmtNum(v, 2)} ${r.unit}` },
       { key: 'value', label: 'Value', align: 'right', format: (v) => fmtMoney(v, { withSymbol: false }) },
@@ -204,6 +247,7 @@ function allCard(rows, asOf, category, groupBy, groupValue, reload) {
       groupSummary: groupValue,
       empty: category ? `Nothing in ${category}.` : 'No active ingredients yet.',
     }),
+    pick.bar,
   );
 }
 
@@ -396,16 +440,16 @@ async function loadBakery(host, reload) {
   ));
 }
 
-function countForm(onSaved) {
+function countForm(onSaved, preset = []) {
   const day = h('input', { type: 'date', value: todayISO() });
   const rows = [];
   const rowsHost = h('div', { style: { display: 'grid', gap: '.5rem' } });
 
-  const addRow = () => {
+  const addRow = (presetId = null) => {
     const select = h('select',
       h('option', { value: '' }, 'Choose ingredient…'),
-      state.catalog.ingredients.filter((i) => i.active && (i.kind ?? 'food') !== 'supply').map((i) =>
-        h('option', { value: i.id }, `${i.name} (${i.unit})`)),
+      state.catalog.ingredients.filter((i) => i.active && (i.kind ?? 'food') === 'food').map((i) =>
+        h('option', { value: i.id, selected: i.id === presetId }, `${i.name} (${i.unit})`)),
     );
     const qty = h('input', { type: 'number', min: 0, step: '0.01', placeholder: 'Counted quantity' });
     const row = h('div', { style: { display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: '.4rem' } },
@@ -421,13 +465,15 @@ function countForm(onSaved) {
     rows.push({ row, select, qty });
     rowsHost.append(row);
   };
-  addRow();
+  // "Count these" from All stock opens with a line per ticked item.
+  if (preset.length) preset.forEach((id) => addRow(id));
+  else addRow();
 
   return h('div',
     h('label.field', h('span', 'Count date'), day),
     rowsHost,
     h('div.btn-row', { style: { marginTop: '.6rem' } },
-      h('button.btn-sm', { onclick: addRow }, '+ Add line'),
+      h('button.btn-sm', { onclick: () => addRow() }, '+ Add line'),
       h('button.btn-sm.btn-primary', {
         onclick: async (event) => {
           const counts = rows

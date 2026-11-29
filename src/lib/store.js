@@ -90,7 +90,8 @@ export async function storeStock(db) {
   const inById = new Map((delivered.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
   const outById = new Map((issued.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
 
-  return (items.results ?? []).map((i) => {
+  // A service or fee (a porter's fee) is paid for but never held anywhere.
+  return (items.results ?? []).filter((i) => (i.kind ?? 'food') !== 'service').map((i) => {
     const opening = Number(i.store_opening) || 0;
     const inQty = inById.get(i.id) ?? 0;
     const outQty = outById.get(i.id) ?? 0;

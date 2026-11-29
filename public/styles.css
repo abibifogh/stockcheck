@@ -1832,3 +1832,24 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
   background: transparent; box-shadow: none; color: var(--accent-ink); font-weight: 700;
 }
 .today-correct:hover { background: var(--accent-soft); }
+
+/* Ticked rows and what can be done to them, floating while anything is ticked. */
+td.pick-cell, th.pick-cell { width: 2.4rem; padding-right: 0; }
+td.pick-cell input, th.pick-cell input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+.bulk-bar {
+  position: fixed; z-index: 45; left: .75rem; right: .75rem;
+  bottom: calc(.75rem + var(--bottombar-h) + env(safe-area-inset-bottom));
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem;
+  padding: .55rem .6rem .55rem 1.1rem; border-radius: 26px;
+  background: var(--pill); color: var(--on-pill); box-shadow: var(--shadow-2);
+}
+.bulk-bar.hidden { display: none; }
+.bulk-count { font-weight: 800; flex: 1 1 auto; }
+.bulk-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.bulk-bar .btn-sm { min-height: 38px; padding-inline: .95rem; }
+.bulk-bar .btn-ghost { color: var(--on-pill); opacity: .8; }
+.bulk-bar button:not(.btn-primary):not(.btn-danger):not(.btn-ghost) { background: rgba(255, 255, 255, .14); color: var(--on-pill); }
+.bulk-bar .btn-danger { background: var(--bad-soft); color: var(--bad); }
+@media (min-width: 901px) { .bulk-bar { left: calc(208px + 1.5rem); } }
+/* Room below the list so the bar never hides its last rows. */
+.has-bulk { padding-bottom: 5rem; }
