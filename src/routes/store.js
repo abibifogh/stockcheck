@@ -5,7 +5,7 @@ import { assertDayWritable } from '../lib/locks.js';
 import { emailAudience, notify, readSettings } from '../lib/notify.js';
 import { pushToPeople } from '../lib/push.js';
 import {
-  NEEDED, autoReceive, departmentsOf, lastCosts, storeStock,
+  NEEDED, autoReceive, departmentsOf, storeLedger, storeStock,
 } from '../lib/store.js';
 import { addDays, isDay, todayIn } from '../util/dates.js';
 import { loadDataset } from '../lib/analytics.js';
@@ -424,20 +424,37 @@ export async function issueRequest(ctx, id) {
     ).bind(ctx.session.user.name, day, note, request.id, request.status).run();
     if (!claimed.meta?.changes) throw new HttpError(409, `${request.ref} was issued by somebody else a moment ago.`);
 
-    const costs = await lastCosts(ctx.db);
-    const fallback = new Map(((await ctx.db.prepare('SELECT id, default_unit_cost FROM ingredients').all()).results ?? [])
-      .map((r) => [r.id, Number(r.default_unit_cost) || 0]));
+    // First in, first out: each line is taken from the oldest batches on the
+    // storeroom's shelf, at what each cost. The batches go with it, so the
+    // kitchen receives them at those same prices. This request is not on the
+    // shelf's history yet (its lines have no issued figure until below).
+    const { batches } = await storeLedger(ctx.db);
     const value = answers.reduce((sum, a) => {
-      const cost = costs.get(a.line.ingredientId) ?? fallback.get(a.line.ingredientId) ?? 0;
-      a.unitCost = cost;
-      return sum + a.issued * cost;
+      const shelf = batches.get(a.line.ingredientId);
+      if (!shelf || a.issued <= 0) {
+        a.unitCost = shelf ? shelf.nextCost : 0;
+        a.batches = [];
+        return sum;
+      }
+      const { cost, parts } = shelf.take(a.issued);
+      a.unitCost = Math.round((cost / a.issued) * 10000) / 10000;
+      a.batches = parts.map((p) => ({ qty: qty(p.qty), unitCost: Math.round(p.unitCost * 10000) / 10000 }));
+      return sum + cost;
     }, 0);
+    // Where the batches are kept, from update 0028. Without it, the line's
+    // single price is what the kitchen receives at.
+    const keepsBatches = await ctx.db.prepare('SELECT batches FROM store_request_lines LIMIT 0').all()
+      .then(() => true, () => false);
 
     try {
       await ctx.db.batch([
-        ...answers.map((a) => ctx.db.prepare(
-          'UPDATE store_request_lines SET issued = ?, unit_cost = ?, short_reason = ? WHERE id = ?',
-        ).bind(a.issued, a.unitCost, a.reason, a.line.id)),
+        ...answers.map((a) => (keepsBatches
+          ? ctx.db.prepare(
+            'UPDATE store_request_lines SET issued = ?, unit_cost = ?, short_reason = ?, batches = ? WHERE id = ?',
+          ).bind(a.issued, a.unitCost, a.reason, a.batches.length ? JSON.stringify(a.batches) : null, a.line.id)
+          : ctx.db.prepare(
+            'UPDATE store_request_lines SET issued = ?, unit_cost = ?, short_reason = ? WHERE id = ?',
+          ).bind(a.issued, a.unitCost, a.reason, a.line.id))),
         audit(ctx, 'store.issue', request.ref, {
           day, value: money(value), lines: answers.map((a) => ({ item: a.line.name, asked: a.line.asked, issued: a.issued })),
         }),
@@ -624,7 +641,10 @@ export async function scrapStock(ctx) {
 
     const settings = await readSettings(ctx.db);
     const day = todayIn(settings.timezone || 'UTC');
-    const unitCost = Number(item.unitCost) || 0;
+    // First in, first out: what is scrapped is the oldest on the shelf, at
+    // what each of those batches cost.
+    const { batches } = await storeLedger(ctx.db);
+    const unitCost = amount > 0 ? batches.get(id).take(amount).cost / amount : 0;
     try {
       await ctx.db.batch([
         ctx.db.prepare(

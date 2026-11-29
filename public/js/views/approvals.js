@@ -1,23 +1,25 @@
 import { api } from '../api.js';
 import { can, navigate } from '../app.js';
 import { fmtDay, fmtMoney, fmtNum, h, mount, toast } from '../util.js';
-import { card, emptyState, pageTabs, table } from './components.js';
+import { bulkSelect, card, emptyState, more, pageTabs, table } from './components.js';
 import { timeOf } from './store-common.js';
 
 /**
  * Things waiting for somebody to say yes or no.
  *
- * Two kinds, each in its own tab: what a department has asked the storeroom
- * for (a manager approves it before it is issued), and corrections to days
+ * Three kinds, each in its own tab: what a department has asked the storeroom
+ * for (a manager approves it before it is issued), corrections to days
  * already submitted (a cook who corrects a day does not overwrite it — the
- * proposal lands here, showing exactly what would change).
+ * proposal lands here, showing exactly what would change), and deliveries at
+ * a new price (an administrator approves the price before the line is stock).
  */
 export async function renderApprovals(params) {
   const host = h('div');
   const reload = async () => mount(host, await renderApprovals(params));
-  const [store, revisions] = await Promise.all([
+  const [store, revisions, prices] = await Promise.all([
     can('store_approve') ? api.storeRequests('approve').catch(() => null) : null,
     can('approvals') ? api.revisions(params.status || 'pending') : null,
+    can('users') ? api.priceHolds().catch(() => null) : null,
   ]);
 
   // Choosing a status in the corrections tab reloads the page with ?status=,
@@ -32,6 +34,12 @@ export async function renderApprovals(params) {
       label: 'Storeroom requests',
       count: store.waiting.length || null,
       render: () => storeApprovals(store, reload),
+    } : null,
+    prices ? {
+      id: 'prices',
+      label: 'Price changes',
+      count: prices.pending.length || null,
+      render: () => priceApprovals(prices, reload),
     } : null,
     revisions ? {
       id: 'days',
@@ -51,6 +59,108 @@ export async function renderApprovals(params) {
     tabs.length > 1 ? pageTabs('approvals', tabs) : (tabs[0] ? await tabs[0].render() : null),
   );
   return host;
+}
+
+// --------------------------------------------------------- price changes --
+
+const signed = (pct) => (pct == null ? '' : `${pct > 0 ? '+' : ''}${fmtNum(pct, 1)}%`);
+
+/**
+ * Delivery lines whose price is not what was last paid. Each waits, out of
+ * stock, until an administrator says which price it goes in at: approve, and
+ * it is a new batch at the new price; reject, and it goes in at the old one.
+ */
+function priceApprovals(prices, reload) {
+  if (prices.needsUpdate) {
+    return card(null, {},
+      h('p.muted', { style: { margin: 0 } },
+        'Holding new prices for approval needs a database update: 0028_price_approval.sql. '
+        + 'Run it from the Breakfast database button.'));
+  }
+
+  const decide = async (rows, decision) => {
+    const word = decision === 'approve' ? 'Approve' : 'Reject';
+    const what = rows.length === 1 ? rows[0].name : `${rows.length} lines`;
+    const outcome = decision === 'approve'
+      ? 'They go into stock as new batches at the new price.'
+      : 'They go into stock at the price last paid.';
+    const note = window.prompt(`${word} the new price for ${what}?\n\n${outcome}\n\nNote (optional):`, '');
+    if (note === null) return false;
+    try {
+      const result = await api.decidePrices({ ids: rows.map((r) => r.id), decision, note: note.trim() || undefined });
+      const n = result.done.length;
+      if (n) toast(`${n} ${n === 1 ? 'line' : 'lines'} ${decision === 'approve' ? 'approved' : 'rejected'} and in stock`, 'good');
+      for (const s of result.skipped) toast(`${s.name ?? 'A line'}: ${s.why}`, 'bad');
+      reload();
+    } catch (err) {
+      toast(err.message, 'bad');
+      return false;
+    }
+    return true;
+  };
+
+  const rows = prices.pending;
+  const pick = bulkSelect({
+    key: (r) => r.id,
+    noun: ['line', 'lines'],
+    actions: [
+      { label: 'Approve new prices', primary: true, run: (picked) => decide(picked, 'approve') },
+      { label: 'Reject, use old prices', run: (picked) => decide(picked, 'reject') },
+    ],
+  });
+
+  const waiting = rows.length
+    ? h('section.card', { style: { margin: 0 } },
+      h('div.card-head', h('h2', 'Waiting for a price'),
+        h('span.card-note', 'Not in stock until you decide. The rest of each delivery went in already.')),
+      table([
+        pick.column(rows),
+        {
+          key: 'name',
+          label: 'Item',
+          format: (v, r) => h('div', h('div', v),
+            h('small.muted', [r.supplier, r.po, r.location === 'kitchen' ? 'to the kitchen' : r.location === 'store' ? 'to the storeroom' : null]
+              .filter(Boolean).join(' · '))),
+        },
+        { key: 'day', label: 'Delivered', format: (v) => fmtDay(v) },
+        { key: 'qty', label: 'Qty', align: 'right', format: (v, r) => `${fmtNum(v, 2)} ${r.unit}` },
+        { key: 'previousCost', label: 'Was', align: 'right', format: (v) => fmtMoney(v) },
+        { key: 'unitCost', label: 'Now', align: 'right', format: (v) => h('b', fmtMoney(v)) },
+        {
+          key: 'change',
+          label: 'Change',
+          align: 'right',
+          format: (v) => h(`span.pill${v > 0 ? '.warn' : '.info'}`, signed(v) || 'changed'),
+        },
+        {
+          key: 'id',
+          label: '',
+          format: (_, r) => h('div.btn-row', { style: { justifyContent: 'flex-end' } },
+            h('button.btn-sm.btn-primary', { onclick: () => decide([r], 'approve') }, 'Approve'),
+            h('button.btn-sm', { onclick: () => decide([r], 'reject') }, 'Reject')),
+        },
+      ], rows, { sortable: true }),
+      pick.bar)
+    : emptyState('No new prices waiting', 'A delivery at a price different from the last one paid waits here for you.');
+
+  const decided = prices.decided.length
+    ? more(`Decided recently (${prices.decided.length})`,
+      table([
+        { key: 'name', label: 'Item' },
+        { key: 'day', label: 'Delivered', format: (v) => fmtDay(v) },
+        { key: 'previousCost', label: 'Was', align: 'right', format: (v) => fmtMoney(v) },
+        { key: 'unitCost', label: 'Asked', align: 'right', format: (v) => fmtMoney(v) },
+        {
+          key: 'status',
+          label: 'Decision',
+          format: (v, r) => h('div',
+            h(`span.pill${v === 'approved' ? '.good' : ''}`, v === 'approved' ? 'New price' : 'Old price'),
+            h('small.muted', { style: { display: 'block' } }, `${r.decidedBy ?? ''}${r.decisionNote ? ` · ${r.decisionNote}` : ''}`)),
+        },
+      ], prices.decided))
+    : null;
+
+  return h('div', { style: { display: 'grid', gap: '1rem' } }, waiting, decided);
 }
 
 // ---------------------------------------------------- storeroom requests --

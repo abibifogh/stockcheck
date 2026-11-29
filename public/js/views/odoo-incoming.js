@@ -84,6 +84,10 @@ export async function odooIncomingCard({ onReceived }) {
             ? ` — short: ${result.short.map((s) => `${s.item} ${fmtNum(s.short, 2)} ${s.unit}`).join(', ')}`
             : '';
           toast(`${order.po} received, ${fmtMoney(result.total)}${shortBy}`, result.short.length ? '' : 'good');
+          if (result.held) {
+            toast(`${result.held} line${result.held === 1 ? '' : 's'} at a new price ${result.held === 1 ? 'waits' : 'wait'} `
+              + 'for an administrator before going into stock', 'warn');
+          }
           await load();
           onReceived?.();
         } catch (err) {

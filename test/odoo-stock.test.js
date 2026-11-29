@@ -398,3 +398,44 @@ test('the hand import leaves a line on its way to be received, not imported', as
   });
   assert.equal(c.status, 'expected');
 });
+
+// ---------------------------------------------------- a change of price --
+
+test('a line at a new price is held, not stock, and is not taken a second time', async () => {
+  const { db, sqlite } = database();
+  // Bread was last bought at 7; Insight sends it at 8.
+  sqlite.exec(`INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('${YESTERDAY}', 901, 10, 7)`);
+  const out = await send(db, { action: 'offer', mode: 'confirmed', lines: [line(), BREAD] });
+  assert.equal(out.body.lines['9123'].state, 'recorded', 'eggs, the first ever, go straight in');
+  assert.equal(out.body.lines['9124'].state, 'recorded', 'to Insight it is here');
+  assert.equal(out.body.lines['9124'].held, true);
+  assert.deepEqual(purchases(sqlite).map((r) => r.odoo_line_id), [null, 9123], 'the bread is not a purchase yet');
+
+  const hold = sqlite.prepare('SELECT * FROM price_holds WHERE odoo_line_id = 9124').get();
+  assert.deepEqual([hold.qty, hold.unit_cost, hold.previous_cost, hold.status, hold.source, hold.po_ref],
+    [30, 8, 7, 'pending', 'insight', 'P04131']);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM app_notices WHERE kind = 'price_change'").get().n, 1);
+
+  // Sent again, or brought in by hand by PO number: already here.
+  const again = await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  assert.equal(again.body.lines['9124'].state, 'already');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM price_holds').get().n, 1);
+  const imported = await alreadyImported(db, [9124]);
+  assert.equal(imported.get(9124)?.held, true);
+  const c = classifyLine({ lineId: 9124, productId: 78, uomId: 1, qty: 30, unitPrice: 8 }, {
+    mappings: new Map(), ingredients: new Map(), imported,
+  });
+  assert.equal(c.status, 'imported');
+});
+
+test('received at a new price: held, while the rest of the order goes in', async () => {
+  const { db, sqlite } = database();
+  sqlite.exec(`INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('${YESTERDAY}', 901, 10, 7)`);
+  await send(db, { action: 'offer', mode: 'store', lines: [line(), BREAD] });
+  const result = await receiveCall(db, { po: 'P04131' });
+  assert.equal(result.held, 1);
+  assert.deepEqual(purchases(sqlite).map((r) => r.odoo_line_id), [null, 9123]);
+  const hold = sqlite.prepare('SELECT * FROM price_holds WHERE odoo_line_id = 9124').get();
+  assert.equal(hold.day, TODAY, 'on the day it was received');
+  assert.equal(sqlite.prepare('SELECT state FROM odoo_expected WHERE odoo_line_id = 9124').get().state, 'received');
+});

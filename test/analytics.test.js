@@ -53,17 +53,50 @@ function build(overrides = {}) {
 
 // --------------------------------------------------------------- ledger --
 
-test('weighted average cost blends an opening balance with a new purchase', () => {
+test('first in, first out: the oldest batch is used first, at its own price', () => {
   const ledger = buildLedger({
     ingredients: [INGREDIENTS[0]], // 200 pcs opening at 1.00
     purchases: [{ day: '2026-03-02', ingredient_id: 1, qty: 200, unit_cost: 2 }],
     usage: [{ day: '2026-03-02', ingredient_id: 1, qty: 100 }],
   });
   const entry = ledger.entry(1, '2026-03-02');
-  // (200 × 1.00 + 200 × 2.00) / 400 = 1.50
-  assert.equal(entry.unitCost, 1.5);
-  assert.equal(entry.usedCost, 150);
+  // The 100 used come out of the opening 200 at 1.00, not a blend.
+  assert.equal(entry.unitCost, 1);
+  assert.equal(entry.usedCost, 100);
   assert.equal(entry.closingStock, 300);
+  // Left: 100 at 1.00 and the new 200 at 2.00, each at its own price.
+  assert.equal(entry.closingValue, 500);
+  assert.deepEqual(ledger.closing(1).batches.map((b) => [b.qty, b.unitCost]), [[100, 1], [200, 2]]);
+});
+
+test('a use that spans two batches is costed at each one\'s price', () => {
+  const ledger = buildLedger({
+    ingredients: [{ ...INGREDIENTS[0], opening_stock: 30, default_unit_cost: 1 }],
+    purchases: [{ day: '2026-03-02', ingredient_id: 1, qty: 100, unit_cost: 2 }],
+    usage: [{ day: '2026-03-03', ingredient_id: 1, qty: 50 }],
+  });
+  const entry = ledger.entry(1, '2026-03-03');
+  assert.equal(entry.usedCost, 30 * 1 + 20 * 2);
+  assert.equal(entry.unitCost, 1.4);
+  assert.equal(ledger.closing(1).value, 80 * 2, 'only the dearer batch is left');
+  assert.equal(ledger.closing(1).nextCost, 2);
+});
+
+test('a shortfall is costed at the last price and filled first by the next delivery', () => {
+  const ledger = buildLedger({
+    ingredients: [{ ...INGREDIENTS[0], opening_stock: 10, default_unit_cost: 1 }],
+    purchases: [
+      { day: '2026-03-01', ingredient_id: 1, qty: 10, unit_cost: 2 },
+      { day: '2026-03-04', ingredient_id: 1, qty: 50, unit_cost: 3 },
+    ],
+    usage: [{ day: '2026-03-02', ingredient_id: 1, qty: 30 }],
+  });
+  // 10 at 1, 10 at 2, and 10 never keyed in at the last price paid, 2.
+  assert.equal(ledger.cost(1, '2026-03-02'), 10 + 20 + 20);
+  assert.equal(ledger.stockOn(1, '2026-03-02'), -10);
+  // The delivery covers the 10 already used; 40 of it is a batch.
+  assert.equal(ledger.stockOn(1, '2026-03-04'), 40);
+  assert.equal(ledger.valueOn(1, '2026-03-04'), 120);
 });
 
 test('a later purchase only affects days from that point on', () => {
@@ -76,8 +109,10 @@ test('a later purchase only affects days from that point on', () => {
     ],
   });
   assert.equal(ledger.cost(1, '2026-03-03'), 10);
-  // 90 left at 1.00, plus 100 at 3.00 → 2.05 average
-  assert.equal(ledger.entry(1, '2026-03-06').unitCost, 2.0526);
+  // The 90 still left at 1.00 go first; the dearer batch waits its turn.
+  assert.equal(ledger.entry(1, '2026-03-06').unitCost, 1);
+  assert.equal(ledger.cost(1, '2026-03-06'), 10);
+  assert.equal(ledger.valueOn(1, '2026-03-06'), 80 * 1 + 100 * 3);
 });
 
 test('book stock goes negative when a delivery was never recorded', () => {
@@ -95,8 +130,10 @@ test('unit cost and stock walk back to the last known movement', () => {
     purchases: [{ day: '2026-03-02', ingredient_id: 1, qty: 50, unit_cost: 4 }],
     usage: [{ day: '2026-03-02', ingredient_id: 1, qty: 20 }],
   });
-  assert.equal(ledger.unitCostOn(1, '2026-03-20'), 3);
+  // The next out is the oldest batch, at 2; the shelf is 30 at 2 and 50 at 4.
+  assert.equal(ledger.unitCostOn(1, '2026-03-20'), 2);
   assert.equal(ledger.stockOn(1, '2026-03-20'), 80);
+  assert.equal(ledger.valueOn(1, '2026-03-20'), 260);
   // Before any movement, the opening balance stands.
   assert.equal(ledger.stockOn(1, '2026-03-01'), 50);
 });
@@ -111,8 +148,9 @@ test('day metrics roll up guests, cost and outsider economics', () => {
   assert.equal(m.outside, 5);
   assert.equal(m.revenue, 100); // 5 × 20
   assert.ok(m.costPerGuest > 0);
-  // 100 eggs at 1.48 + 10 loaves at 11.9 ≈ 267
-  assert.ok(Math.abs(m.cost - (100 * 1.4808 + 10 * 11.9048)) < 1);
+  // The opening batches ran out on the second day, so by the tenth every egg
+  // and loaf comes from the delivery: 100 at 1.50 and 10 at 12.
+  assert.equal(m.cost, 100 * 1.5 + 10 * 12);
 });
 
 test('a spike in one ingredient is flagged with its cost impact', () => {
@@ -303,8 +341,15 @@ test('a partial month is projected from the days actually recorded', () => {
 });
 
 test('month to date is compared against the same stretch of the previous month', () => {
-  // All of February, then ten days of March at an identical daily rate.
-  const ds = build(steadyDataset({ days: 38, start: '2026-02-01' }));
+  // All of February, then ten days of March at an identical daily rate, and
+  // the opening stock priced as the delivery is, so every day costs the same.
+  const ds = build({
+    ...steadyDataset({ days: 38, start: '2026-02-01' }),
+    ingredients: [
+      { ...INGREDIENTS[0], default_unit_cost: 1.5 },
+      { ...INGREDIENTS[1], default_unit_cost: 12 },
+    ],
+  });
   const month = monthlyInsights(ds, '2026-03');
 
   assert.equal(month.partial.isPartial, true);
@@ -778,18 +823,29 @@ test('a later count supersedes an earlier one', () => {
   assert.equal(ledger.entry(1, '2026-03-15').adjustment, -15);
 });
 
-test('counting does not disturb the unit cost, only the quantity', () => {
+test('a count short of the book takes the oldest batches, and is not a price', () => {
   const ledger = buildLedger({
     ingredients: [{ ...INGREDIENTS[0], opening_stock: 100, default_unit_cost: 2 }],
     purchases: [{ day: '2026-03-02', ingredient_id: 1, qty: 100, unit_cost: 4 }],
     usage: [],
     counts: [{ day: '2026-03-05', ingredient_id: 1, qty: 50 }],
   });
-  // Blended to 3.00 by the delivery; a count is not a price.
-  assert.equal(ledger.unitCostOn(1, '2026-03-02'), 3);
-  assert.equal(ledger.unitCostOn(1, '2026-03-05'), 3);
-  assert.equal(ledger.entry(1, '2026-03-05').unitCost, 3);
-  assert.equal(ledger.closing(1).value, 150); // 50 × 3
+  // Before the count the next out is the opening batch at 2.00.
+  assert.equal(ledger.unitCostOn(1, '2026-03-02'), 2);
+  // 150 missing: all 100 at 2.00 and 50 at 4.00. What is left is 50 at 4.00.
+  assert.equal(ledger.entry(1, '2026-03-05').adjustmentValue, -(100 * 2 + 50 * 4));
+  assert.equal(ledger.unitCostOn(1, '2026-03-05'), 4);
+  assert.equal(ledger.closing(1).value, 200);
+});
+
+test('a count above the book adds a batch at the last price paid', () => {
+  const ledger = buildLedger({
+    ingredients: [{ ...INGREDIENTS[0], opening_stock: 10, default_unit_cost: 2 }],
+    purchases: [{ day: '2026-03-02', ingredient_id: 1, qty: 10, unit_cost: 4 }],
+    counts: [{ day: '2026-03-05', ingredient_id: 1, qty: 25 }],
+  });
+  assert.equal(ledger.entry(1, '2026-03-05').adjustmentValue, 5 * 4);
+  assert.equal(ledger.closing(1).value, 10 * 2 + 10 * 4 + 5 * 4);
 });
 
 test('with no counts passed, every figure is exactly as before', () => {

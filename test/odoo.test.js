@@ -318,6 +318,26 @@ test('crates become eggs, and the line total holds', async () => {
   assert.equal(audit.length, 1);
 });
 
+test('an imported line at a new price waits for an administrator; the rest goes in', async () => {
+  const { db, sqlite } = database();
+  // Eggs were last bought at 2.80 each; the order says 3.
+  sqlite.exec("INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('2026-10-01', 900, 30, 2.8)");
+  const result = await call(importOrders, db, { pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD, SOAP] });
+  assert.equal(result.recorded, 1, 'the bread, bought for the first time');
+  assert.equal(result.held, 1);
+  assert.equal(result.orders[0].held, 1);
+  const hold = sqlite.prepare('SELECT * FROM price_holds').get();
+  assert.deepEqual([hold.odoo_line_id, hold.qty, hold.unit_cost, hold.previous_cost, hold.day, hold.source],
+    [101, 60, 3, 2.8, '2026-10-14', 'odoo']);
+
+  // Imported again while it waits: not held a second time, not recorded either.
+  const again = await call(importOrders, db, { pos: 'P02433' });
+  assert.equal(again.recorded, 0);
+  assert.equal(again.held, 0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM price_holds').get().n, 1);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM purchases WHERE odoo_line_id = 101').get().n, 0);
+});
+
 test('importing the same PO twice records it once', async () => {
   const { db, sqlite } = database();
   await call(importOrders, db, { pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD, SOAP] });

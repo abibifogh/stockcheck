@@ -187,12 +187,29 @@ managers hold the same permission for covering a shift.
 
 Worth reading once, because it determines what the reports mean.
 
-**Costing is weighted moving average.** Each delivery re-blends an ingredient's
-unit cost against what was already in the store. A kitchen restocks the same
-items constantly and nobody tracks which crate a tomato came from, so an average
-is both cheaper to compute and closer to how a chef reasons. A day's cost is
-that day's quantity at the average cost in force *on that day* — so a price rise
-mid-month shows up when it actually happened.
+**Costing is first in, first out (FIFO).** Every delivery is a batch at the
+price paid for it, and keeps that price until it is used up. Whatever leaves
+(used on the morning sheet, issued from the storeroom, scrapped, or found
+missing at a count) comes off the oldest batch first, at that batch's price,
+then the next. Stock is worth the sum of the batches still on the shelf. So a
+price rise reaches the cost of breakfast only once the cheaper stock has
+actually gone. The storeroom and the kitchen both keep batches: an issue takes
+the storeroom's oldest first and reaches the kitchen as those same batches, at
+those same prices. A count above the book adds a batch at the last price paid;
+used stock that was never keyed in as delivered is costed at the last price
+paid, and the next delivery fills that gap first.
+
+**A new price waits for an administrator.** When a delivery line's unit price
+is not what was last paid for the item, up or down, that line is held, out of
+stock, and the administrators are told (the bell, their phones, and an email).
+The rest of the delivery goes in at once. Under **Approvals → Price changes**
+an administrator approves it (the line goes into stock as a new batch at the
+new price) or rejects it (it goes in at the old price), one at a time or
+several ticked together. Either way it is dated the day it was delivered. This
+applies however the delivery came: the delivery form, an Odoo import, Insight,
+or *Received*. The first delivery of an item has nothing to compare with and
+goes straight in. Switch it off under *Setup → Storeroom → A delivery at a new
+price*. Needs update `0028_price_approval.sql`.
 
 **Book stock** = opening stock + purchases − recorded usage. It can go negative,
 and the system deliberately does not hide that: a negative balance means a
@@ -432,11 +449,12 @@ How it behaves:
   the storeroom; once approved, the storeroom is alerted and it moves to its
   *To issue* list. The rest of a short issue stays approved. Set it to
   *Straight to the storeroom* to skip approval.
-- **Cost**: an issue is valued at the price last paid for the item, fixed on
-  the day it is issued.
+- **Cost**: an issue takes the storeroom's oldest batches first, at what each
+  cost (first in, first out), fixed on the day it is issued. A line that spans
+  two batches keeps both, and the kitchen receives them as two batches.
 - **Scrapping** (administrators, *Storeroom → Stock → Scrap*): writes all or
-  part of an item off the storeroom's shelf, with a reason, valued at the last
-  price paid. It leaves the storeroom and reaches nothing else: not the
+  part of an item off the storeroom's shelf, with a reason, valued at the
+  oldest batches it takes. It leaves the storeroom and reaches nothing else: not the
   kitchen, not the cost of breakfast. Needs update `0027_store_scraps.sql`.
 - **Reset to 0** (administrators, one line at a time): *Stock → All stock*
   sets an item's kitchen stock to zero as an accepted count dated today, so
@@ -456,8 +474,9 @@ How it behaves:
   enters what actually arrived. The kitchen's stock follows what it received,
   and the difference is flagged to the manager. Anything not confirmed within
   24 hours is taken as received, and shown as unconfirmed.
-- **Stock**: the storeroom's stock is what was there at the start, plus
-  deliveries into the storeroom, less what was issued. Kitchen stock is
+- **Stock**: the storeroom's stock is what was there at the start (at the
+  item's standard cost), plus deliveries into the storeroom, less what was
+  issued and scrapped, valued batch by batch. Kitchen stock is
   deliveries straight to the kitchen, plus the bakery, plus what the storeroom
   issued to the kitchen. What is issued to the other departments has left the
   storeroom and is theirs.
@@ -753,7 +772,9 @@ MANAGER_PIN=9999
 src/
   index.js            Worker entry: routing, auth endpoints
   lib/
-    ledger.js         Weighted-average costing and book stock, shared by both stores
+    ledger.js         FIFO costing and book stock, shared by both stores
+    fifo.js           Batches: first in, first out, each at its own price
+    prices.js         Holding a delivery line whose price changed
     analytics.js      Breakfast: daily / weekly / monthly / stock analysis
     auth.js           PIN login, signed session cookies
     http.js           JSON responses, input validation

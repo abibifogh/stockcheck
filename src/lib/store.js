@@ -1,3 +1,5 @@
+import { Batches } from './fifo.js';
+
 /**
  * The storeroom.
  *
@@ -57,13 +59,18 @@ const round = (n, places = 4) => {
 };
 
 /**
- * Every item's storeroom stock, as of now.
+ * The storeroom's shelf, item by item, as batches (lib/fifo.js).
  *
- * Items are the catalogue's, food and supplies both. `lastCost` is what was
- * last paid for the item anywhere — the same figure an issue is valued at.
+ * Replays everything in date order: the stock on the shelf when tracking
+ * began, then deliveries into the storeroom, issues and scraps. Within a day,
+ * what arrived goes on the shelf before anything leaves it. Each delivery is a
+ * batch at the price paid for it; issues and scraps take the oldest first.
+ *
+ * Returns the items (food, supplies and services alike, as the catalogue has
+ * them), a Map of item id → Batches, and the totals each was built from.
  */
-export async function storeStock(db) {
-  const [items, delivered, issued, lastPaid, scrapped] = await Promise.all([
+export async function storeLedger(db) {
+  const [items, delivered, issued, scrapped, firstPaid] = await Promise.all([
     db.prepare(
       `SELECT i.id, i.name, i.unit, i.kind, i.active, i.requestable, i.store_opening, i.store_par,
               i.default_unit_cost, c.name AS category_name
@@ -71,34 +78,89 @@ export async function storeStock(db) {
         ORDER BY c.sort_order, c.name, i.sort_order, i.name`,
     ).all(),
     db.prepare(
-      `SELECT ingredient_id, SUM(qty) AS qty FROM purchases
-        WHERE location = 'store' GROUP BY ingredient_id`,
+      `SELECT ingredient_id, day, qty, unit_cost FROM purchases
+        WHERE location = 'store' ORDER BY day, id`,
     ).all(),
     db.prepare(
-      `SELECT l.ingredient_id, SUM(l.issued) AS qty
+      `SELECT l.ingredient_id, r.day, l.issued AS qty
          FROM store_request_lines l JOIN store_requests r ON r.id = l.request_id
         WHERE r.status IN ('issued', 'received') AND l.issued > 0
-        GROUP BY l.ingredient_id`,
+        ORDER BY r.day, r.issued_at, l.id`,
     ).all(),
-    lastCosts(db),
     // Written off by an administrator. None before update 0027.
-    db.prepare('SELECT ingredient_id, SUM(qty) AS qty FROM store_scraps GROUP BY ingredient_id').all()
+    db.prepare('SELECT ingredient_id, day, qty FROM store_scraps ORDER BY day, id').all()
       .catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT p.ingredient_id, p.unit_cost FROM purchases p
+         JOIN (SELECT ingredient_id, MIN(day || '-' || printf('%08d', id)) AS oldest
+                 FROM purchases GROUP BY ingredient_id) f
+           ON f.ingredient_id = p.ingredient_id AND f.oldest = p.day || '-' || printf('%08d', p.id)`,
+    ).all(),
   ]);
 
-  const scrapById = new Map((scrapped.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
-  const inById = new Map((delivered.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
-  const outById = new Map((issued.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
+  const first = new Map((firstPaid.results ?? []).map((r) => [r.ingredient_id, Number(r.unit_cost) || 0]));
+  const batches = new Map();
+  const totals = new Map();
+  for (const i of items.results ?? []) {
+    // What was on the shelf before anything was recorded has no invoice. It
+    // is taken at the item's standard cost, or failing that at the first
+    // price ever paid for it, so the first issue out of it is not free.
+    const openingCost = Number(i.default_unit_cost) > 0 ? Number(i.default_unit_cost) : (first.get(i.id) ?? 0);
+    const b = new Batches(openingCost);
+    const opening = Number(i.store_opening) || 0;
+    if (opening > 0) b.add(opening, openingCost, null);
+    else if (opening < 0) b.take(-opening);
+    batches.set(i.id, b);
+    totals.set(i.id, { opening, delivered: 0, issued: 0, scrapped: 0 });
+  }
+
+  // One timeline, so a delivery between two issues is taken in its turn.
+  const events = [
+    ...(delivered.results ?? []).map((r) => ({ ...r, kind: 'in' })),
+    ...(issued.results ?? []).map((r) => ({ ...r, kind: 'issued' })),
+    ...(scrapped.results ?? []).map((r) => ({ ...r, kind: 'scrapped' })),
+  ].map((e, order) => ({ ...e, order }));
+  events.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1
+    : (a.kind === 'in') !== (b.kind === 'in') ? (a.kind === 'in' ? -1 : 1)
+      : a.order - b.order));
+
+  for (const e of events) {
+    const b = batches.get(e.ingredient_id);
+    if (!b) continue;
+    const t = totals.get(e.ingredient_id);
+    const q = Number(e.qty) || 0;
+    if (e.kind === 'in') {
+      b.add(q, e.unit_cost, e.day);
+      t.delivered += q;
+    } else if (q < 0) {
+      // A reset that brought a negative shelf back up to zero.
+      b.add(-q, b.lastCost, e.day);
+      t[e.kind] += q;
+    } else {
+      b.take(q);
+      t[e.kind] += q;
+    }
+  }
+  return { items: items.results ?? [], batches, totals };
+}
+
+/**
+ * Every item's storeroom stock, as of now.
+ *
+ * Items are the catalogue's, food and supplies both. Stock is valued first in,
+ * first out: every batch on the shelf at the price paid for it. `unitCost` is
+ * what a unit on the shelf is worth across those batches, and `nextCost` the
+ * price the next one issued will go out at.
+ */
+export async function storeStock(db) {
+  const { items, batches, totals } = await storeLedger(db);
 
   // A service or fee (a porter's fee) is paid for but never held anywhere.
-  return (items.results ?? []).filter((i) => (i.kind ?? 'food') !== 'service').map((i) => {
-    const opening = Number(i.store_opening) || 0;
-    const inQty = inById.get(i.id) ?? 0;
-    const outQty = outById.get(i.id) ?? 0;
-    const scrapQty = scrapById.get(i.id) ?? 0;
-    const stock = round(opening + inQty - outQty - scrapQty);
+  return items.filter((i) => (i.kind ?? 'food') !== 'service').map((i) => {
+    const b = batches.get(i.id);
+    const t = totals.get(i.id);
+    const stock = round(b.stock);
     const par = Number(i.store_par) || 0;
-    const unitCost = lastPaid.get(i.id) ?? (Number(i.default_unit_cost) || 0);
     return {
       id: i.id,
       name: i.name,
@@ -107,15 +169,17 @@ export async function storeStock(db) {
       category: i.category_name,
       active: Boolean(i.active),
       requestable: Boolean(i.requestable),
-      opening,
-      delivered: round(inQty),
-      issued: round(outQty),
-      scrapped: round(scrapQty),
+      opening: t.opening,
+      delivered: round(t.delivered),
+      issued: round(t.issued),
+      scrapped: round(t.scrapped),
       stock,
       par,
       low: par > 0 ? stock < par : stock <= 0,
-      unitCost,
-      value: Math.round(Math.max(stock, 0) * unitCost * 100) / 100,
+      unitCost: round(b.averageCost),
+      nextCost: round(b.nextCost),
+      value: Math.round(Math.max(b.value, 0) * 100) / 100,
+      batches: b.snapshot(),
     };
   });
 }
@@ -123,9 +187,9 @@ export async function storeStock(db) {
 /**
  * What was last paid for each item, wherever it was delivered.
  *
- * The figure an issue is valued at. The last price rather than an average:
- * it is the number the storekeeper and the kitchen would both quote, and
- * the one the delivery form already pre-fills.
+ * What a new delivery's price is compared with (lib/prices.js): a different
+ * one waits for an administrator. Also the number the delivery form pre-fills.
+ * Issues are costed from the storeroom's batches (storeLedger), not this.
  */
 export async function lastCosts(db) {
   const rows = await db.prepare(

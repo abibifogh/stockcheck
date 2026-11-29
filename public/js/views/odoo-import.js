@@ -307,8 +307,14 @@ export async function odooImportCard({ onImported }) {
       });
       edits.clear();
       showResult(result);
+      if (result.held) {
+        toast(`${result.held} line${result.held === 1 ? '' : 's'} at a new price ${result.held === 1 ? 'waits' : 'wait'} `
+          + 'for an administrator before going into stock', 'warn');
+      }
       if (result.recorded) {
         toast(`Recorded ${result.recorded} line${result.recorded === 1 ? '' : 's'} — ${fmtMoney(result.total)}`, 'good');
+        onImported?.();
+      } else if (result.held) {
         onImported?.();
       } else if (mappings.length) {
         toast('Matches saved', 'good');
@@ -329,6 +335,7 @@ export async function odooImportCard({ onImported }) {
             h('div', h('div.alert-title', `${o.name} was not recorded`), h('div.alert-detail', o.refused)));
         }
         const bits = [];
+        if (o.held) bits.push(`${o.held} at a new price, waiting for an administrator`);
         if (o.skipped) bits.push(`${o.skipped} already in`);
         if (o.ignored) bits.push(`${o.ignored} not breakfast`);
         if (o.unmatched.length) bits.push(`left out until matched: ${o.unmatched.join(', ')}`);

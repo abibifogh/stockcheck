@@ -1,18 +1,20 @@
 import { round } from '../util/stats.js';
+import { Batches } from './fifo.js';
 
 /**
- * Weighted-moving-average inventory ledger.
+ * The kitchen's inventory ledger, costed first in, first out.
  *
  * Walking every ingredient's history once gives us three things that would
  * otherwise need separate passes:
  *
- *   1. the unit cost in force on any given day (purchases change it),
- *   2. the money value of each day's usage,
- *   3. the theoretical ("book") stock on hand at the close of each day.
+ *   1. the money value of each day's usage,
+ *   2. the theoretical ("book") stock on hand at the close of each day,
+ *   3. what that stock is worth.
  *
- * Costing is weighted average rather than FIFO: kitchens restock the same
- * items constantly and nobody tracks which crate a tomato came from, so the
- * average is both cheaper to compute and closer to how a chef reasons about it.
+ * Every delivery is a batch at its own price, and stays at that price until
+ * it is used up (lib/fifo.js). A morning's eggs are taken from the oldest
+ * crate on the book first; when the price goes up, breakfast costs more only
+ * once the cheaper eggs have actually gone.
  *
  * Negative book stock is possible when a delivery was never keyed in. We keep
  * the negative number instead of clamping it — it is a signal worth surfacing,
@@ -69,9 +71,10 @@ export function buildLedger({ ingredients, purchases = [], usage = [], counts = 
 
   for (const rec of byIngredient.values()) {
     const ing = rec.ingredient;
-    let stock = Number(ing.opening_stock) || 0;
-    let avgCost = Number(ing.default_unit_cost) || 0;
-    let value = stock * avgCost;
+    const batches = new Batches(ing.default_unit_cost);
+    const opening = Number(ing.opening_stock) || 0;
+    if (opening > 0) batches.add(opening, ing.default_unit_cost, null);
+    else if (opening < 0) batches.take(-opening);
 
     const days = [...rec.events.keys()].sort();
     for (const day of days) {
@@ -82,38 +85,16 @@ export function buildLedger({ ingredients, purchases = [], usage = [], counts = 
       for (const p of ev.purchases) {
         purchasedQty += p.qty;
         purchasedCost += p.qty * p.unitCost;
-      }
-
-      if (purchasedQty > 0) {
-        // Blend only against stock that actually exists. A negative book
-        // balance is not stock owed back to the shelf — it is a delivery that
-        // was never keyed in, so there is nothing there to average with.
-        //
-        // Blending against it is how a single crate can come out priced like a
-        // car: stock of −19.55 plus 20 delivered leaves 0.45 on the book, and
-        // dividing the whole delivery's value by that sliver gives a nonsense
-        // unit cost that then prices every later issue and the reorder list.
-        const heldQty = Math.max(stock, 0);
-        const blendQty = heldQty + purchasedQty;
-        if (blendQty > 1e-9) avgCost = (heldQty * avgCost + purchasedCost) / blendQty;
-        stock += purchasedQty;
+        batches.add(p.qty, p.unitCost, day);
       }
 
       const usedQty = ev.used;
-      const usedCost = usedQty * avgCost;
-      stock -= usedQty;
+      const usedCost = usedQty > 0 ? batches.take(usedQty).cost : 0;
 
       // The count lands after the day's movements, because that is when
       // somebody walks to the shelf and looks.
-      let adjustment = 0;
-      if (ev.countedQty != null) {
-        adjustment = ev.countedQty - stock;
-        stock = ev.countedQty;
-      }
-
-      // The average is the only thing carried forward, so value is always
-      // derived from it rather than accumulated separately and drifting.
-      value = stock * avgCost;
+      let adjustment = { qty: 0, value: 0 };
+      if (ev.countedQty != null) adjustment = batches.setTo(ev.countedQty, day);
 
       rec.days.set(day, {
         day,
@@ -121,21 +102,29 @@ export function buildLedger({ ingredients, purchases = [], usage = [], counts = 
         purchasedCost: round(purchasedCost, 4),
         usedQty: round(usedQty, 4),
         usedCost: round(usedCost, 4),
-        unitCost: round(avgCost, 4),
-        closingStock: round(stock, 4),
+        // What a unit used that day cost: the batches it came from, averaged.
+        // With nothing used, the price the next one will be taken at.
+        unitCost: round(usedQty > 1e-9 ? usedCost / usedQty : batches.nextCost, 4),
+        nextCost: round(batches.nextCost, 4),
+        closingStock: round(batches.stock, 4),
+        closingValue: round(batches.value, 2),
         // What the count moved the balance by, and what that was worth. Zero
         // when nothing was counted, so the shape of an entry never changes.
-        adjustment: round(adjustment, 4),
-        adjustmentValue: round(adjustment * avgCost, 2),
+        adjustment: round(adjustment.qty, 4),
+        adjustmentValue: round(adjustment.value, 2),
         countedQty: ev.countedQty,
         hasUsage: ev.hasUsage,
       });
     }
 
+    const stock = batches.stock;
     rec.closing = {
       stock: round(stock, 4),
-      unitCost: round(avgCost, 4),
-      value: round(stock * avgCost, 2),
+      // What a unit on the shelf is worth, across the batches still there.
+      unitCost: round(stock > 1e-9 ? batches.value / stock : batches.nextCost, 4),
+      nextCost: round(batches.nextCost, 4),
+      value: round(batches.value, 2),
+      batches: batches.snapshot(),
       lastDay: days.length ? days[days.length - 1] : null,
     };
   }
@@ -157,10 +146,22 @@ export function buildLedger({ ingredients, purchases = [], usage = [], counts = 
       if (hit) return hit.unitCost;
       let best = Number(rec.ingredient.default_unit_cost) || 0;
       for (const [d, entry] of rec.days) {
-        if (d <= day) best = entry.unitCost;
+        if (d <= day) best = entry.nextCost;
         else break;
       }
       return best;
+    },
+    /** What the book stock was worth at the close of `day`, batch by batch. */
+    valueOn(ingredientId, day) {
+      const rec = byIngredient.get(ingredientId);
+      if (!rec) return 0;
+      const opening = Number(rec.ingredient.opening_stock) || 0;
+      let value = opening * (Number(rec.ingredient.default_unit_cost) || 0);
+      for (const [d, entry] of rec.days) {
+        if (d <= day) value = entry.closingValue;
+        else break;
+      }
+      return value;
     },
     /** Book stock at the close of `day` (walks back to the last movement). */
     stockOn(ingredientId, day) {
@@ -174,7 +175,9 @@ export function buildLedger({ ingredients, purchases = [], usage = [], counts = 
       return stock;
     },
     closing(ingredientId) {
-      return byIngredient.get(ingredientId)?.closing ?? { stock: 0, unitCost: 0, value: 0, lastDay: null };
+      return byIngredient.get(ingredientId)?.closing ?? {
+        stock: 0, unitCost: 0, nextCost: 0, value: 0, batches: [], lastDay: null,
+      };
     },
     ingredientIds() {
       return [...byIngredient.keys()];

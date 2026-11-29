@@ -9,13 +9,36 @@ import { odooIncomingCard } from './odoo-incoming.js';
  * Delivery log. Every delivery keyed here feeds the weighted average cost, so
  * this is what makes the money side of the analytics real rather than nominal.
  */
+/**
+ * Lines recorded at a new price, waiting for an administrator. They are not in
+ * stock or in the list below until the price is decided, so they are shown
+ * here, or they would look lost.
+ */
+function heldCard(holds) {
+  const rows = holds?.pending ?? [];
+  if (!rows.length) return null;
+  return card(`Waiting for a price (${rows.length})`, {
+    note: 'Not in stock until an administrator approves the new price or keeps the old one',
+    actions: can('users') ? h('a.btn.btn-sm', { href: '#/approvals' }, 'Decide') : null,
+  },
+  table([
+    { key: 'name', label: 'Item' },
+    { key: 'day', label: 'Delivered', format: (v) => fmtDay(v) },
+    { key: 'qty', label: 'Qty', align: 'right', format: (v, r) => `${fmtNum(v, 2)} ${r.unit}` },
+    { key: 'previousCost', label: 'Was', align: 'right', format: (v) => fmtMoney(v) },
+    { key: 'unitCost', label: 'Now', align: 'right', format: (v) => fmtMoney(v) },
+    { key: 'recordedBy', label: 'Recorded by', format: (v) => v ?? '' },
+  ], rows));
+}
+
 export async function renderPurchases(params) {
   const to = params.to || todayISO();
   const from = params.from || shiftDay(to, -60);
 
-  const [data, supplierData] = await Promise.all([
+  const [data, supplierData, holds] = await Promise.all([
     api.purchases(from, to),
     api.suppliers().catch(() => ({ suppliers: [] })),
+    api.priceHolds().catch(() => null),
   ]);
 
   const host = h('div');
@@ -59,6 +82,7 @@ export async function renderPurchases(params) {
     // What Insight sent from confirmed Odoo orders, waiting for "Received".
     // Above the tabs: something to act on is never behind one.
     await odooIncomingCard({ onReceived: refresh }),
+    heldCard(holds),
     pageTabs('purchases', [
       { id: 'record', label: 'Record a delivery', render: () => record },
       { id: 'odoo', label: 'From Odoo', render: () => odoo },
@@ -285,6 +309,10 @@ function deliveryForm({ suppliers, supplierMode, lastCosts, onSaved }) {
         items,
       });
       toast(`Delivery saved — ${result.lines} items, ${fmtMoney(result.total)}`, 'good');
+      if (result.held) {
+        toast(`${result.held} ${result.held === 1 ? 'line has' : 'lines have'} a new price and ${result.held === 1 ? 'waits' : 'wait'} `
+          + 'for an administrator to approve it before going into stock', 'warn');
+      }
       onSaved();
     } catch (err) {
       toast(err.message, 'bad');
