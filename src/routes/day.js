@@ -145,7 +145,7 @@ export async function saveDay(ctx, day) {
   // run, and nothing breaks before it has. A supply (tissue, soap) is never on
   // the breakfast sheet: it cannot be required there, or recorded as eaten.
   const ingredientRows = await db.prepare('SELECT * FROM ingredients').all();
-  const ingredients = (ingredientRows.results ?? []).filter((i) => (i.kind ?? 'food') !== 'supply');
+  const ingredients = (ingredientRows.results ?? []).filter((i) => (i.kind ?? 'food') === 'food');
   const validIds = new Set(ingredients.map((r) => r.id));
 
   // Normalise the incoming quantities once; both the completeness check and the

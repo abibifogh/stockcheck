@@ -50,7 +50,7 @@ export async function renderEntry(params) {
   let dirty = false;
 
   // Supplies (tissue, soap) are issued from the storeroom, never eaten at breakfast.
-  const activeIngredients = ingredients.filter((i) => i.active && (i.kind ?? 'food') !== 'supply');
+  const activeIngredients = ingredients.filter((i) => i.active && (i.kind ?? 'food') === 'food');
   const statusEl = h('span.entry-status');
   const totalsEl = h('div.stat-sub');
   const listHost = h('div');
@@ -472,7 +472,7 @@ async function renderToday(params) {
   const submitted = Boolean(data.service.submitted_at);
   const entered = new Set(Object.keys(data.usage || {}).map(Number));
   const required = (data.requiredIngredientIds || [])
-    .filter((id) => ingredients.some((i) => i.id === id && i.active && (i.kind ?? 'food') !== 'supply'));
+    .filter((id) => ingredients.some((i) => i.id === id && i.active && (i.kind ?? 'food') === 'food'));
   const done = required.filter((id) => entered.has(id)).length;
   const started = !submitted && (guests > 0 || entered.size > 0);
 

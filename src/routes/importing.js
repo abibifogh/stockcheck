@@ -23,7 +23,7 @@ export async function importTemplate(ctx) {
      ORDER BY c.sort_order, c.name, i.sort_order, i.name`,
   ).all();
 
-  const ingredients = (rows.results ?? []).filter((i) => (i.kind ?? 'food') !== 'supply');
+  const ingredients = (rows.results ?? []).filter((i) => (i.kind ?? 'food') === 'food');
   const header = [...FIXED_COLUMNS, ...ingredients.map((i) => `${i.name} (${i.unit})`)];
 
   // Two example rows, clearly marked, so the shape is obvious at a glance.
@@ -141,7 +141,7 @@ export async function importDays(ctx) {
     'SELECT * FROM ingredients WHERE active = 1',
   ).all();
   // Supplies are never on a breakfast sheet, imported or typed.
-  const ingredients = (ingredientRows.results ?? []).filter((i) => (i.kind ?? 'food') !== 'supply');
+  const ingredients = (ingredientRows.results ?? []).filter((i) => (i.kind ?? 'food') === 'food');
   const byNormalised = new Map(ingredients.map((i) => [normaliseHeading(i.name), i]));
 
   // Map each spreadsheet column onto an ingredient.

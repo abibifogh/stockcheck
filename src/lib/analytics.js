@@ -76,7 +76,9 @@ export function makeDataset(raw) {
   // never eaten: they are not on the morning sheet, have no usage to draw them
   // down, and would sit in the kitchen's stock and its cost per guest forever.
   // So the breakfast analysis does not see them at all.
-  const food = raw.ingredients.filter((i) => (i.kind ?? 'food') !== 'supply');
+  // Neither supplies (tissue, soap) nor services and fees (a porter's fee) are
+  // eaten: only food is on the sheet, in the stock and in the cost of breakfast.
+  const food = raw.ingredients.filter((i) => (i.kind ?? 'food') === 'food');
 
   // Stock reaching the breakfast kitchen from the storeroom. Only what was
   // issued to the kitchen (the first department) — milk sent to the bar left

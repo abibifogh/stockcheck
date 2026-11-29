@@ -407,7 +407,7 @@ async function makeItem(db, raw) {
   if (!raw || typeof raw !== 'object') throw badRequest('newItem needs a name and a unit.');
   const name = str(raw.name, 'newItem.name', { max: 100, required: true });
   const unit = str(raw.unit, 'newItem.unit', { max: 20, required: true });
-  const kind = raw.kind === 'supply' ? 'supply' : 'food';
+  const kind = ['supply', 'service'].includes(raw.kind) ? raw.kind : 'food';
 
   const same = await db.prepare('SELECT id, name, unit FROM ingredients WHERE active = 1 AND name = ? COLLATE NOCASE ORDER BY id LIMIT 1')
     .bind(name).first();

@@ -380,3 +380,93 @@ export function sheet(title, ...children) {
   dialog.showModal();
   return dialog;
 }
+
+/**
+ * Tick boxes on a table's rows, and a bar of actions for what is ticked.
+ *
+ *   const pick = bulkSelect({ key: (row) => row.id, actions: [{ label, danger, run }] });
+ *   table([pick.column(rows), …], rows);  and put pick.bar on the page.
+ *
+ * The header box ticks every row the table is showing (after any filter), and
+ * the bar floats at the bottom of the screen while anything is ticked. An
+ * action's `run(rows)` gets the ticked rows; when it resolves, the ticks are
+ * cleared. The ticks live here, not in the table, so sorting the table keeps
+ * them.
+ */
+export function bulkSelect({ key, actions, noun = ['item', 'items'] }) {
+  const picked = new Map();
+  let shown = [];
+  const boxes = new Map();
+  const head = h('input', { type: 'checkbox', 'aria-label': 'Select every row shown' });
+  const count = h('span.bulk-count');
+  const bar = h('div.bulk-bar.hidden', { role: 'region', 'aria-label': 'Selected items' });
+
+  const sync = () => {
+    for (const [k, box] of boxes) box.checked = picked.has(k);
+    const all = shown.length > 0 && shown.every((r) => picked.has(key(r)));
+    head.checked = all;
+    head.indeterminate = !all && shown.some((r) => picked.has(key(r)));
+    count.textContent = `${picked.size} ${picked.size === 1 ? noun[0] : noun[1]} selected`;
+    bar.classList.toggle('hidden', picked.size === 0);
+  };
+
+  head.addEventListener('change', () => {
+    for (const r of shown) {
+      if (head.checked) picked.set(key(r), r);
+      else picked.delete(key(r));
+    }
+    sync();
+  });
+
+  mount(bar,
+    count,
+    h('div.bulk-actions',
+      actions.map((a) => h(`button.btn-sm${a.danger ? '.btn-danger' : a.primary ? '.btn-primary' : ''}`, {
+        onclick: async (event) => {
+          const rows = [...picked.values()];
+          if (!rows.length) return;
+          event.target.disabled = true;
+          try {
+            const done = await a.run(rows);
+            if (done !== false) { picked.clear(); sync(); }
+          } finally {
+            event.target.disabled = false;
+          }
+        },
+      }, a.label)),
+      h('button.btn-sm.btn-ghost', { onclick: () => { picked.clear(); sync(); } }, 'Clear')));
+
+  return {
+    bar,
+    /** The tick column, for the rows the table is about to show. */
+    column(rows) {
+      shown = rows;
+      boxes.clear();
+      // Keep only ticks that are still on screen, so a filter cannot leave
+      // something ticked that nobody can see.
+      const visible = new Set(rows.map(key));
+      for (const k of [...picked.keys()]) if (!visible.has(k)) picked.delete(k);
+      sync();
+      return {
+        key: '__pick',
+        label: head,
+        cls: 'pick-cell',
+        sortValue: (_, r) => (picked.has(key(r)) ? 0 : 1),
+        format: (_, r) => {
+          const box = h('input', {
+            type: 'checkbox',
+            checked: picked.has(key(r)),
+            'aria-label': `Select ${r.name ?? 'row'}`,
+            onchange: (e) => {
+              if (e.target.checked) picked.set(key(r), r);
+              else picked.delete(key(r));
+              sync();
+            },
+          });
+          boxes.set(key(r), box);
+          return box;
+        },
+      };
+    },
+  };
+}
