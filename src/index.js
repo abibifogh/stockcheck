@@ -106,6 +106,10 @@ const ROUTES = [
   ['POST', '/api/store/requests/:id/approve', 'store_approve', store.approveRequest],
   ['POST', '/api/store/requests/:id/receive', 'store_request', store.receiveRequest],
   ['GET', '/api/store/stock', ['store_issue', 'reports', 'setup'], store.stock],
+  // Writing stock off, or resetting it to zero, is an administrator's decision
+  // (the same people who accept stock counts), not the storekeeper's.
+  ['POST', '/api/store/scrap', 'users', store.scrapStock],
+  ['POST', '/api/stock/reset', 'users', store.resetStock],
   ['GET', '/api/store/report', ['store_issue', 'reports'], store.report],
 
   // Purchases read out of Odoo by PO number. Reading Odoo and recording what it

@@ -63,7 +63,7 @@ const round = (n, places = 4) => {
  * last paid for the item anywhere — the same figure an issue is valued at.
  */
 export async function storeStock(db) {
-  const [items, delivered, issued, lastPaid] = await Promise.all([
+  const [items, delivered, issued, lastPaid, scrapped] = await Promise.all([
     db.prepare(
       `SELECT i.id, i.name, i.unit, i.kind, i.active, i.requestable, i.store_opening, i.store_par,
               i.default_unit_cost, c.name AS category_name
@@ -81,8 +81,12 @@ export async function storeStock(db) {
         GROUP BY l.ingredient_id`,
     ).all(),
     lastCosts(db),
+    // Written off by an administrator. None before update 0027.
+    db.prepare('SELECT ingredient_id, SUM(qty) AS qty FROM store_scraps GROUP BY ingredient_id').all()
+      .catch(() => ({ results: [] })),
   ]);
 
+  const scrapById = new Map((scrapped.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
   const inById = new Map((delivered.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
   const outById = new Map((issued.results ?? []).map((r) => [r.ingredient_id, Number(r.qty) || 0]));
 
@@ -90,7 +94,8 @@ export async function storeStock(db) {
     const opening = Number(i.store_opening) || 0;
     const inQty = inById.get(i.id) ?? 0;
     const outQty = outById.get(i.id) ?? 0;
-    const stock = round(opening + inQty - outQty);
+    const scrapQty = scrapById.get(i.id) ?? 0;
+    const stock = round(opening + inQty - outQty - scrapQty);
     const par = Number(i.store_par) || 0;
     const unitCost = lastPaid.get(i.id) ?? (Number(i.default_unit_cost) || 0);
     return {
@@ -104,6 +109,7 @@ export async function storeStock(db) {
       opening,
       delivered: round(inQty),
       issued: round(outQty),
+      scrapped: round(scrapQty),
       stock,
       par,
       low: par > 0 ? stock < par : stock <= 0,
@@ -157,6 +163,24 @@ export async function autoReceive(db) {
  * the storeroom migration has run, which tells the caller to write the row as
  * it always did — with no location column to write to.
  */
+/**
+ * Where each line of a delivery goes.
+ *
+ * An item set to "Go straight to the kitchen" (requestable = 0) is never kept
+ * in the storeroom, so its deliveries always land in the kitchen, whatever the
+ * delivery as a whole says. Everything else goes where deliveryLocation says.
+ *
+ * Returns a function of the ingredient id. Before the storeroom update (0024)
+ * there is no location column, and every line is null, as before.
+ */
+export async function deliveryPlacer(db, requested) {
+  const location = await deliveryLocation(db, requested);
+  if (!location) return () => null;
+  const rows = await db.prepare('SELECT id FROM ingredients WHERE requestable = 0').all().catch(() => ({ results: [] }));
+  const kitchenOnly = new Set((rows.results ?? []).map((r) => r.id));
+  return (ingredientId) => (kitchenOnly.has(Number(ingredientId)) ? 'kitchen' : location);
+}
+
 export async function deliveryLocation(db, requested) {
   const row = await db.prepare("SELECT value FROM settings WHERE key = 'deliveries_to'").first().catch(() => null);
   if (!row) return null;

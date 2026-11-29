@@ -181,6 +181,8 @@ const OTHER_STORES = new Set([
   '0025_odoo_expected.sql',
   // Alters the storeroom's requests, which 0024 builds and this seed does not.
   '0026_store_approval.sql',
+  // Scraps from the storeroom's shelf; the bed check has no storeroom.
+  '0027_store_scraps.sql',
 ]);
 
 // The whole database a housekeeping-only site needs.

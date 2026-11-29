@@ -6,7 +6,7 @@ import { assertDayWritable } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
 import { loadDataset } from '../lib/analytics.js';
 import { announce, readSettings } from '../lib/notify.js';
-import { deliveryLocation } from '../lib/store.js';
+import { deliveryPlacer } from '../lib/store.js';
 
 const UNITS = ['kg', 'g', 'L', 'ml', 'pcs', 'pack', 'loaf', 'tray', 'crate', 'box', 'bottle'];
 
@@ -208,7 +208,7 @@ async function saveStoreFields(ctx, id, body) {
   if (!keys.some((k) => k in body)) return null;
   const kind = body.kind === 'supply' ? 'supply' : 'food';
   try {
-    return await ctx.db.prepare(
+    const row = await ctx.db.prepare(
       `UPDATE ingredients SET kind = ?, requestable = ?, store_opening = ?, store_par = ?
         WHERE id = ? RETURNING *`,
     ).bind(
@@ -218,6 +218,7 @@ async function saveStoreFields(ctx, id, body) {
       num(body.store_par, 'Storeroom par level', { min: 0, max: 1e6, fallback: 0 }),
       id,
     ).first();
+    return row;
   } catch (err) {
     if (isMissingTable(err)) {
       throw new HttpError(409, 'Saved, except the storeroom settings: run migration 0024_storeroom.sql first.');
@@ -302,7 +303,10 @@ export async function deleteIngredient(ctx, id) {
   const requested = await ctx.db.prepare(
     'SELECT COUNT(*) AS n FROM store_request_lines WHERE ingredient_id = ?',
   ).bind(id).first().catch(() => ({ n: 0 }));
-  if (used) used.n = (used.n ?? 0) + (requested?.n ?? 0);
+  const scrapped = await ctx.db.prepare(
+    'SELECT COUNT(*) AS n FROM store_scraps WHERE ingredient_id = ?',
+  ).bind(id).first().catch(() => ({ n: 0 }));
+  if (used) used.n = (used.n ?? 0) + (requested?.n ?? 0) + (scrapped?.n ?? 0);
 
   if (used?.n > 0) {
     const row = await ctx.db.prepare('UPDATE ingredients SET active = 0 WHERE id = ? RETURNING *')
@@ -399,7 +403,7 @@ export async function createPurchase(ctx) {
     }
   }
 
-  const location = await deliveryLocation(ctx.db, body.location);
+  const location = (await deliveryPlacer(ctx.db, body.location))(ingredientId);
   try {
     const row = await ctx.db.prepare(
       `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note${location ? ', location' : ''})
@@ -440,8 +444,10 @@ export async function createDelivery(ctx) {
       .map((r) => r.id),
   );
 
-  // The storeroom, unless somebody said it went straight to the kitchen.
-  const location = await deliveryLocation(ctx.db, body.location);
+  // The storeroom, unless somebody said it went straight to the kitchen, or
+  // the item itself always does.
+  const placeOf = await deliveryPlacer(ctx.db, body.location);
+  const location = placeOf(null);
 
   const statements = [];
   let total = 0;
@@ -454,11 +460,12 @@ export async function createDelivery(ctx) {
     const unitCost = num(item.unit_cost, `Item ${index + 1} unit cost`, { min: 0, max: 1e6, fallback: 0 });
 
     total += qty * unitCost;
+    const place = placeOf(ingredientId);
     statements.push(
       ctx.db.prepare(
-        `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note${location ? ', location' : ''})
-         VALUES (?, ?, ?, ?, ?, ?${location ? ', ?' : ''})`,
-      ).bind(day, ingredientId, qty, unitCost, supplier, note, ...(location ? [location] : [])),
+        `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note${place ? ', location' : ''})
+         VALUES (?, ?, ?, ?, ?, ?${place ? ', ?' : ''})`,
+      ).bind(day, ingredientId, qty, unitCost, supplier, note, ...(place ? [place] : [])),
     );
   });
 

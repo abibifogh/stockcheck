@@ -8,8 +8,9 @@ import { departmentsOf, storeStock } from '../src/lib/store.js';
 import { createDelivery } from '../src/routes/catalog.js';
 import {
   approveRequest, cancelRequest, catalog, createRequest, declineRequest, issueRequest, listRequests, receiveRequest, report,
+  resetStock, scrapStock,
 } from '../src/routes/store.js';
-import { todayIn } from '../src/util/dates.js';
+import { addDays, todayIn } from '../src/util/dates.js';
 
 /**
  * The storeroom.
@@ -572,4 +573,117 @@ test('switching approvals on lets through what was already waiting', () => {
   const rows = sqlite.prepare('SELECT id, status, approved_by FROM store_requests ORDER BY id').all()
     .map((r) => [r.id, r.status, r.approved_by]);
   assert.deepEqual(rows, [[1, 'approved', 'Before approvals began'], [2, 'issued', null]]);
+});
+
+// ---------------------------------------------- straight to the kitchen --
+
+test('an item set to go straight to the kitchen is delivered there, whatever the delivery says', async () => {
+  const { sqlite, db } = database();
+  sqlite.exec('UPDATE ingredients SET requestable = 0 WHERE id = 901');
+  // One delivery, two lines, sent to the storeroom as a whole.
+  await call(createDelivery, db, MANAGER, {
+    body: {
+      day: TODAY,
+      location: 'store',
+      items: [{ ingredient_id: 901, qty: 7, unit_cost: 15 }, { ingredient_id: 900, qty: 10, unit_cost: 14 }],
+    },
+  });
+  const places = sqlite.prepare('SELECT ingredient_id, location FROM purchases WHERE day = ? ORDER BY ingredient_id').all(TODAY)
+    .map((r) => [r.ingredient_id, r.location]);
+  assert.deepEqual(places, [[900, 'store'], [901, 'kitchen']]);
+
+  const ds = await loadDataset(db);
+  assert.equal(ds.ledger.stockOn(901, TODAY), 7, 'the sugar is the kitchen’s');
+  assert.equal((await storeStock(db)).find((i) => i.id === 901).stock, 9, 'the storeroom keeps only what it started with');
+});
+
+// --------------------------------------------------------------- scrapping --
+
+const ADMIN = { id: 9, name: 'Abena', role: 'admin', permissions: ['setup', 'store_issue', 'reports'] };
+
+const scrap = (db, body) => scrapStock(ctx(db, ADMIN, { body }));
+
+test('an administrator scraps some or all of an item, with a reason', async () => {
+  const { sqlite, db } = database();
+  // 24 litres of milk at the start, 12 delivered in.
+  const { item, scrapped, value } = await (await scrap(db, { ingredient_id: 900, qty: 10, reason: 'Spoiled' })).json();
+  assert.equal(scrapped, 10);
+  assert.equal(value, 140, 'at the last price paid, 14');
+  assert.equal(item.stock, 26);
+  assert.equal(item.scrapped, 10);
+
+  const all = await (await scrap(db, { ingredient_id: 900, qty: 26, reason: 'Went straight to the kitchen' })).json();
+  assert.equal(all.item.stock, 0);
+
+  const kept = sqlite.prepare('SELECT qty, reason, scrapped_by FROM store_scraps ORDER BY id').all()
+    .map((r) => [r.qty, r.reason, r.scrapped_by]);
+  assert.deepEqual(kept, [[10, 'Spoiled', 'Abena'], [26, 'Went straight to the kitchen', 'Abena']]);
+  assert.ok(sqlite.prepare("SELECT 1 FROM audit_log WHERE action = 'store.scrap'").get(), 'and it is in the log');
+});
+
+test('a scrap never reaches the kitchen or breakfast', async () => {
+  const { db } = database();
+  const before = (await loadDataset(db)).ledger.stockOn(900, TODAY);
+  await scrap(db, { ingredient_id: 900, qty: 5, reason: 'Broken cartons' });
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, TODAY), before);
+});
+
+test('scrapping is limited to what the storeroom holds, and needs a reason', async () => {
+  const { db } = database();
+  await assert.rejects(scrap(db, { ingredient_id: 900, qty: 37, reason: 'x' }), /holds 36 L/);
+  await assert.rejects(scrap(db, { ingredient_id: 900, qty: 1 }), /Reason/);
+  await assert.rejects(scrap(db, { ingredient_id: 900, qty: 0, reason: 'x' }), /Quantity/);
+  // Dish soap: none on the shelf.
+  await assert.rejects(scrap(db, { ingredient_id: 951, qty: 1, reason: 'x' }), /no Dish soap/);
+});
+
+// -------------------------------------------------------- reset to zero --
+
+const reset = (db, body) => resetStock(ctx(db, ADMIN, { body }));
+
+test('the kitchen is reset to zero as an accepted count today, and draws from 0 after', async () => {
+  const { sqlite, db } = database();
+  // The kitchen has used milk it was never issued: below zero.
+  sqlite.exec(`INSERT INTO service_days (day, inhouse_guests, outside_guests, outsider_fee, submitted_at)
+               VALUES ('${addDays(TODAY, -1)}', 10, 0, 0, datetime('now'));
+               INSERT INTO usage (day, ingredient_id, qty) VALUES ('${addDays(TODAY, -1)}', 900, 7);`);
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, TODAY), -7);
+
+  const { from } = await (await reset(db, { ingredient_id: 900, where: 'kitchen', reason: 'Starting afresh' })).json();
+  assert.equal(from, -7);
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, TODAY), 0);
+
+  const count = sqlite.prepare('SELECT counted_qty, status, reviewed_by, note FROM stock_counts WHERE ingredient_id = 900').get();
+  assert.equal(count.counted_qty, 0);
+  assert.equal(count.status, 'approved');
+  assert.equal(count.reviewed_by, 'Abena');
+  assert.match(count.note, /Reset to zero by an administrator: Starting afresh/);
+
+  // Tomorrow's sheet draws from zero.
+  sqlite.exec(`INSERT INTO usage (day, ingredient_id, qty) VALUES ('${addDays(TODAY, 1)}', 900, 2);`);
+  assert.equal((await loadDataset(db)).ledger.stockOn(900, addDays(TODAY, 1)), -2);
+  assert.equal((await storeStock(db)).find((i) => i.id === 900).stock, 36, 'the storeroom is not touched');
+});
+
+test('the storeroom is reset to zero from above or below', async () => {
+  const { sqlite, db } = database();
+  const up = await (await reset(db, { ingredient_id: 900, where: 'store' })).json();
+  assert.equal(up.from, 36);
+  assert.equal(up.item.stock, 0);
+
+  // Issued more than it held: below zero, and set back to 0.
+  sqlite.exec(`INSERT INTO store_requests (id, requested_by, status, issued_at) VALUES (50, 'Ama', 'issued', datetime('now'));
+               INSERT INTO store_request_lines (request_id, ingredient_id, asked, issued, unit_cost) VALUES (50, 901, 12, 12, 15);`);
+  assert.equal((await storeStock(db)).find((i) => i.id === 901).stock, -3);
+  const down = await (await reset(db, { ingredient_id: 901, where: 'store', reason: 'Recount' })).json();
+  assert.equal(down.item.stock, 0);
+
+  const notes = sqlite.prepare('SELECT qty, reason FROM store_scraps ORDER BY id').all().map((r) => [r.qty, r.reason]);
+  assert.deepEqual(notes, [[36, 'Reset to zero'], [-3, 'Reset to zero: Recount']]);
+});
+
+test('a line already at zero is left alone, and the place must be named', async () => {
+  const { db } = database();
+  await assert.rejects(reset(db, { ingredient_id: 951, where: 'store' }), /already at zero in the storeroom/);
+  await assert.rejects(reset(db, { ingredient_id: 900 }), /kitchen or the storeroom/);
 });

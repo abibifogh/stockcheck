@@ -5,7 +5,7 @@ import { verifyLink } from '../lib/link.js';
 import { assertDayWritable } from '../lib/locks.js';
 import { notify } from '../lib/notify.js';
 import { pushToPeople } from '../lib/push.js';
-import { deliveryLocation } from '../lib/store.js';
+import { deliveryPlacer } from '../lib/store.js';
 import { isDay, todayIn } from '../util/dates.js';
 import {
   activeIngredients, classifyLine, loadMappings, recordOdooLine, round4, writeMappings,
@@ -182,8 +182,8 @@ async function offer(ctx, body) {
   const lines = body.lines.map(lineFrom);
 
   const ids = [...new Set(lines.map((l) => l.lineId))];
-  const [mappings, ingredients, states, location, timezone] = await Promise.all([
-    loadMappings(db), activeIngredients(db), statesOf(db, ids), deliveryLocation(db), timezoneOf(db),
+  const [mappings, ingredients, states, placeOf, timezone] = await Promise.all([
+    loadMappings(db), activeIngredients(db), statesOf(db, ids), deliveryPlacer(db), timezoneOf(db),
   ]);
   const today = todayIn(timezone);
   const dayFor = new Map();
@@ -261,7 +261,7 @@ async function offer(ctx, body) {
       uom: line.uom,
       po: line.po,
       lineId: line.lineId,
-      location,
+      location: placeOf(c.ingredient.id),
     }));
     answers[key] = { state: 'recorded', day, ...answer };
     written.push([line, answers[key]]);
@@ -596,7 +596,7 @@ export async function receive(ctx) {
 
     const today = todayIn(await timezoneOf(db));
     await assertDayWritable(db, today);
-    const location = await deliveryLocation(db);
+    const placeOf = await deliveryPlacer(db);
     const who = ctx.session.user.name;
 
     const statements = [];
@@ -615,7 +615,7 @@ export async function receive(ctx) {
           uom: r.odoo_uom,
           po: r.po,
           lineId: r.odoo_line_id,
-          location,
+          location: placeOf(r.item_id),
         }));
         total += qty * r.unit_cost;
       }
