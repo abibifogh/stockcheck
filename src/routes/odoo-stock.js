@@ -6,6 +6,10 @@ import { assertDayWritable } from '../lib/locks.js';
 import { notify } from '../lib/notify.js';
 import { pushToPeople } from '../lib/push.js';
 import { deliveryPlacer } from '../lib/store.js';
+import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
+import {
+  announceChanges, applyOdooChange, currentOf, hasChanged, referenceOf,
+} from '../lib/odoo-changes.js';
 import { isDay, todayIn } from '../util/dates.js';
 import {
   activeIngredients, classifyLine, loadMappings, recordOdooLine, round4, writeMappings,
@@ -142,6 +146,29 @@ async function statesOf(db, ids) {
         expected: e,
       });
     }
+    // Recorded, but waiting for an administrator to approve its new price. To
+    // Insight it is recorded: it is here and will not be taken a second time.
+    // eslint-disable-next-line no-await-in-loop
+    const held = await db.prepare(
+      `SELECT h.*, i.name AS item_name, i.unit AS item_unit
+       FROM price_holds h JOIN ingredients i ON i.id = h.ingredient_id
+       WHERE h.status = 'pending' AND h.odoo_line_id IN (${marks})`,
+    ).bind(...chunk).all().catch(() => ({ results: [] }));
+    for (const h of held.results ?? []) {
+      if (out.has(h.odoo_line_id) || purchases.has(h.odoo_line_id)) continue;
+      out.set(h.odoo_line_id, {
+        state: 'recorded',
+        held: true,
+        item: itemOf(h.ingredient_id, h.item_name, h.item_unit),
+        qty: h.qty,
+        unitCost: h.unit_cost,
+        received: null,
+        receivedBy: null,
+        receivedAt: null,
+        purchase: null,
+        expected: null,
+      });
+    }
     for (const p of purchases.values()) {
       if (out.has(p.odoo_line_id)) continue;
       out.set(p.odoo_line_id, {
@@ -182,9 +209,12 @@ async function offer(ctx, body) {
   const lines = body.lines.map(lineFrom);
 
   const ids = [...new Set(lines.map((l) => l.lineId))];
-  const [mappings, ingredients, states, placeOf, timezone] = await Promise.all([
-    loadMappings(db), activeIngredients(db), statesOf(db, ids), deliveryPlacer(db), timezoneOf(db),
+  const [mappings, ingredients, states, placeOf, timezone, gate] = await Promise.all([
+    loadMappings(db), activeIngredients(db), statesOf(db, ids), deliveryPlacer(db), timezoneOf(db), priceGate(db),
   ]);
+  const heldLines = [];
+  const changes = [];
+  const current = await currentOf(db, ids);
   const today = todayIn(timezone);
   const dayFor = new Map();
   const whyNot = new Map();
@@ -215,6 +245,30 @@ async function offer(ctx, body) {
       answers[key] = {
         state: 'already', current: now.state, item: now.item, qty: now.qty, unitCost: now.unitCost, reason: null,
       };
+      // Here already, but Odoo's figures have changed since: follow them
+      // (lib/odoo-changes.js). Still answered "already", with what changed,
+      // so nothing on Insight's side has to learn a new state.
+      const c = now.state === 'cancelled' ? null : classifyLine(line, { mappings, ingredients, imported: new Map() });
+      const cur = c?.status === 'ready' ? current.get(line.lineId) : null;
+      const ref = referenceOf(cur);
+      const next = c ? { qty: c.convertedQty, unitCost: c.unitCost } : null;
+      if (ref && ref.ingredientId === c.ingredient.id && hasChanged(cur, next)) {
+        // eslint-disable-next-line no-await-in-loop
+        const change = await applyOdooChange(db, {
+          lineId: line.lineId, cur, next, who: INSIGHT, name: c.ingredient.name, gate,
+        });
+        if (change.outcome !== 'same') {
+          Object.assign(answers[key], {
+            qty: change.outcome === 'kept' ? now.qty : change.to.qty,
+            unitCost: change.outcome === 'updated' ? change.to.unitCost : now.unitCost,
+            reason: change.reason,
+            changed: { outcome: change.outcome, from: change.from, to: change.to },
+          });
+          changes.push({
+            name: c.ingredient.name, unit: c.ingredient.unit, po: line.po, ...change,
+          });
+        }
+      }
       continue;
     }
 
@@ -251,6 +305,31 @@ async function offer(ctx, body) {
       answers[key] = { state: 'refused', item: c.ingredient, qty: c.convertedQty, unitCost: c.unitCost, reason: why };
       continue;
     }
+    // A price that is not the last one paid waits for an administrator. Insight
+    // is told it is recorded: it is, and will not be taken a second time.
+    const previous = gate.previous(c.ingredient.id, c.unitCost);
+    if (previous != null) {
+      statements.push(holdLine(db, {
+        day,
+        ingredientId: c.ingredient.id,
+        qty: c.convertedQty,
+        unitCost: c.unitCost,
+        previous,
+        supplier: line.supplier,
+        note: !line.product || line.product === c.ingredient.name ? null : `Odoo: ${line.product}${line.uom ? ` (${line.uom})` : ''}`,
+        location: placeOf(c.ingredient.id),
+        po: line.po,
+        lineId: line.lineId,
+        source: 'insight',
+        who: 'Insight',
+      }));
+      answers[key] = { state: 'recorded', held: true, day, ...answer };
+      written.push([line, answers[key]]);
+      heldLines.push({
+        ingredientId: c.ingredient.id, qty: c.convertedQty, unitCost: c.unitCost, previous, answer: answers[key],
+      });
+      continue;
+    }
     statements.push(recordOdooLine(db, {
       day,
       ingredient: c.ingredient,
@@ -282,6 +361,12 @@ async function offer(ctx, body) {
 
   const arriving = written.filter(([, a]) => a.state === 'expected');
   if (arriving.length) await later(ctx, tellStorekeepers(db, arriving));
+  if (changes.length) await later(ctx, announceChanges(db, ctx.env, { changes, who: 'Insight' }));
+  // Not the ones somebody else recorded a moment before.
+  const stillHeld = heldLines.filter((h) => h.answer.state !== 'already');
+  if (stillHeld.length) {
+    await later(ctx, announceHolds(db, ctx.env, { who: 'Insight', lines: stillHeld, where: 'Odoo lines sent by Insight' }));
+  }
 
   return json({ ok: true, lines: answers });
 }
@@ -326,6 +411,9 @@ async function cancel(ctx, body) {
   const { db } = ctx;
   const ids = lineIdsFrom(body);
   const states = await statesOf(db, ids);
+  // Anything waiting for a price on these lines is withdrawn with them.
+  const waiting = await currentOf(db, ids);
+  const withdraw = [];
   const lines = {};
   const statements = [];
   const done = [];
@@ -361,14 +449,18 @@ async function cancel(ctx, body) {
         "UPDATE odoo_expected SET state = 'cancelled', cancelled_at = datetime('now'), purchase_id = NULL WHERE odoo_line_id = ?",
       ).bind(id));
     } else {
-      // Recorded straight away: keep a cancelled row, so status says so later.
-      const p = s.purchase;
-      statements.push(db.prepare(
-        `INSERT OR REPLACE INTO odoo_expected
-           (odoo_line_id, po, supplier, ingredient_id, qty, unit_cost, state, cancelled_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'cancelled', datetime('now'))`,
-      ).bind(id, p.po_ref || '', p.supplier, p.ingredient_id, p.qty, p.unit_cost));
+      // Recorded straight away (or waiting for a price, with no purchase yet):
+      // keep a cancelled row, so status says so later.
+      const p = s.purchase ?? waiting.get(id)?.hold;
+      if (p) {
+        statements.push(db.prepare(
+          `INSERT OR REPLACE INTO odoo_expected
+             (odoo_line_id, po, supplier, ingredient_id, qty, unit_cost, state, cancelled_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'cancelled', datetime('now'))`,
+        ).bind(id, p.po_ref || '', p.supplier, p.ingredient_id, p.qty, p.unit_cost));
+      }
     }
+    withdraw.push(id);
     done.push({ line: id, was: s.state, day: s.purchase?.day ?? null, qty: s.purchase?.qty ?? null });
     lines[key] = { state: 'removed', reason: null };
   }
@@ -376,6 +468,14 @@ async function cancel(ctx, body) {
   if (statements.length) {
     statements.push(audit(db, 'odoo.cancel', ids.join(', ').slice(0, 300), { lines: done }));
     await db.batch(statements);
+  }
+  for (const id of withdraw) {
+    // eslint-disable-next-line no-await-in-loop
+    await db.prepare(
+      `UPDATE price_holds SET status = 'withdrawn', decided_by = 'Odoo', decided_at = datetime('now'),
+              decision_note = 'The order line was cancelled'
+        WHERE odoo_line_id = ? AND status = 'pending'`,
+    ).bind(id).run().catch(() => {});
   }
   return json({ ok: true, lines });
 }
@@ -597,14 +697,35 @@ export async function receive(ctx) {
     const today = todayIn(await timezoneOf(db));
     await assertDayWritable(db, today);
     const placeOf = await deliveryPlacer(db);
+    const gate = await priceGate(db);
     const who = ctx.session.user.name;
 
     const statements = [];
+    const heldLines = [];
     let total = 0;
     const short = [];
     for (const r of rows) {
       const qty = round4(given.has(r.odoo_line_id) ? given.get(r.odoo_line_id) : r.qty);
-      if (qty > 0) {
+      const previous = qty > 0 ? gate.previous(r.item_id, r.unit_cost) : null;
+      if (previous != null) {
+        // Received, but at a price that waits for an administrator.
+        statements.push(holdLine(db, {
+          day: today,
+          ingredientId: r.item_id,
+          qty,
+          unitCost: r.unit_cost,
+          previous,
+          supplier: r.supplier,
+          note: !r.odoo_product || r.odoo_product === r.item_name ? null : `Odoo: ${r.odoo_product}${r.odoo_uom ? ` (${r.odoo_uom})` : ''}`,
+          location: placeOf(r.item_id),
+          po: r.po,
+          lineId: r.odoo_line_id,
+          source: 'odoo',
+          who,
+        }));
+        heldLines.push({ ingredientId: r.item_id, qty, unitCost: r.unit_cost, previous });
+        total += qty * r.unit_cost;
+      } else if (qty > 0) {
         statements.push(recordOdooLine(db, {
           day: today,
           ingredient: { id: r.item_id, name: r.item_name },
@@ -627,10 +748,17 @@ export async function receive(ctx) {
       ).bind(qty, who, r.odoo_line_id, r.odoo_line_id));
     }
     statements.push(db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)')
-      .bind(`${who} (${ctx.session.user.role})`, 'odoo.receive', po, JSON.stringify({ day: today, lines: rows.length, short, total: money(total) })));
+      .bind(`${who} (${ctx.session.user.role})`, 'odoo.receive', po, JSON.stringify({
+        day: today, lines: rows.length, held: heldLines.length, short, total: money(total),
+      })));
     await db.batch(statements);
+    if (heldLines.length) {
+      await later(ctx, announceHolds(db, ctx.env, { who, lines: heldLines, where: `${po} as received` }));
+    }
 
-    return json({ ok: true, po, day: today, lines: rows.length, short, total: money(total) });
+    return json({
+      ok: true, po, day: today, lines: rows.length, held: heldLines.length, short, total: money(total),
+    });
   } catch (err) {
     if (isMissingTable(err)) throw new HttpError(409, MIGRATION_NEEDED);
     throw err;

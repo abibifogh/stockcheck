@@ -98,8 +98,8 @@ test('a bake is valued at what it costs to make, not at nothing', () => {
 });
 
 test('production carries the cost it was recorded at, not the cost today', () => {
-  // Flour got dearer: the second run cost more to make. The average follows,
-  // and the first run is not restated.
+  // Flour got dearer: the second run cost more to make. Each run is its own
+  // batch at its own cost; the first is not restated.
   const ds = kitchen({
     production: [bake('2026-08-10', 40, 'Morning', 15), bake('2026-08-11', 40, 'Morning', 25)],
   });

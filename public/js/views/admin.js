@@ -85,10 +85,34 @@ function locksCard(locks, reload) {
     }
   };
 
+  // Each month closes by itself on this day of the month after (0: never).
+  const ordinal = (n) => `${n}${[11, 12, 13].includes(n) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] ?? 'th')}`;
+  const current = state.settings?.auto_close_day ?? '7';
+  const auto = h('select',
+    h('option', { value: '0', selected: current === '0' }, 'Never — I close months myself'),
+    Array.from({ length: 28 }, (_, i) => i + 1).map((n) => h('option', { value: String(n), selected: current === String(n) },
+      `On the ${ordinal(n)} of the following month`)));
+  auto.addEventListener('change', async () => {
+    auto.disabled = true;
+    try {
+      const result = await api.updateSettings({ auto_close_day: Number(auto.value) });
+      state.settings = result.settings;
+      toast(auto.value === '0' ? 'Months will not close by themselves' : `Each month now closes on the ${ordinal(Number(auto.value))} of the next`, 'good');
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      auto.disabled = false;
+    }
+  });
+
   return card('Closed periods', {
     note: 'Nothing inside a closed period can be added, changed or deleted',
     wide: true,
   },
+    h('label.field', { style: { maxWidth: '24rem', marginBottom: '1rem' } },
+      h('span', 'Close each month automatically'), auto,
+      h('small.field-hint', 'The days before are the time to finish the month: late deliveries, corrections, counts and '
+        + 'prices waiting for approval. Administrators are told when a month closes.')),
     table([
       { key: 'from_day', label: 'From', format: (v) => fmtDay(v, { withYear: true }) },
       { key: 'to_day', label: 'To', format: (v) => fmtDay(v, { withYear: true }) },
@@ -120,7 +144,9 @@ function locksCard(locks, reload) {
       h('button.btn-primary', { onclick: add }, 'Close this period'),
     ),
     more('About closing a period', h('p', 'Close a month once you have reported on it. After that its figures cannot move — not by a '
-      + 'cook correcting a sheet, not by an import, not by a deletion. Reopening is recorded in the log.')),
+      + 'cook correcting a sheet, not by an import, not by a deletion. Reopening is recorded in the log.'),
+      h('p', 'A month closed automatically can be reopened the same way, with Reopen. It is not closed again by '
+        + 'itself; close it here when you are done.')),
   );
 }
 

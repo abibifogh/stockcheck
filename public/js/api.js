@@ -106,6 +106,8 @@ export const api = {
   storeStock: () => request('/api/store/stock'),
   scrapStock: (body) => request('/api/store/scrap', { method: 'POST', body }),
   resetStock: (body) => request('/api/stock/reset', { method: 'POST', body }),
+  priceHolds: () => request('/api/price-holds'),
+  decidePrices: (body) => request('/api/price-holds/decide', { method: 'POST', body }),
   storeReport: (from, to) => request(`/api/store/report?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}`),
 
   odooStatus: () => request('/api/odoo/status'),

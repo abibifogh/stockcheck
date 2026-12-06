@@ -46,10 +46,10 @@ export async function loadDataset(db) {
       // What the storeroom handed over. Tolerated missing for the same reason:
       // an installation that has not run the storeroom migration has none.
       db.prepare(
-        `SELECT r.day, r.department, l.ingredient_id, l.issued, l.received, l.unit_cost
+        `SELECT r.day, r.department, l.*
            FROM store_request_lines l JOIN store_requests r ON r.id = l.request_id
           WHERE r.status IN ('issued', 'received') AND l.issued > 0
-          ORDER BY r.day, l.id`,
+          ORDER BY r.day, r.issued_at, l.id`,
       ).all().catch(() => ({ results: [] })),
     ]);
 
@@ -64,6 +64,42 @@ export async function loadDataset(db) {
     production: production.results ?? [],
     issues: issues.results ?? [],
   });
+}
+
+/**
+ * The batches one issued line reached the kitchen as.
+ *
+ * Kept on the line when it was issued (update 0028). Before that, or when they
+ * are missing, the whole line at the price fixed on it. When the kitchen said
+ * it received less than was issued, the shortfall comes off the newest batch:
+ * the oldest left the shelf first and is the most likely to have arrived.
+ */
+export function issuedBatches(line) {
+  const issued = Number(line.issued) || 0;
+  const received = line.received == null ? issued : Number(line.received) || 0;
+  const unitCost = Number(line.unit_cost) || 0;
+  let stored = [];
+  try {
+    stored = line.batches ? JSON.parse(line.batches) : [];
+  } catch {
+    stored = [];
+  }
+  const parts = (Array.isArray(stored) ? stored : [])
+    .map((b) => ({ qty: Number(b?.qty) || 0, unitCost: Number(b?.unitCost) || 0 }))
+    .filter((b) => b.qty > 0);
+  if (!parts.length) return received > 0 ? [{ qty: received, unitCost }] : [];
+
+  const out = [];
+  let left = received;
+  for (const b of parts) {
+    if (left <= 1e-12) break;
+    const q = Math.min(b.qty, left);
+    out.push({ qty: q, unitCost: b.unitCost });
+    left -= q;
+  }
+  // More arrived than was issued: the extra at the line's price.
+  if (left > 1e-12) out.push({ qty: left, unitCost: unitCost || parts[parts.length - 1].unitCost });
+  return out;
 }
 
 export function makeDataset(raw) {
@@ -84,15 +120,19 @@ export function makeDataset(raw) {
   // issued to the kitchen (the first department) — milk sent to the bar left
   // the storeroom but never reached this shelf. What the kitchen said it
   // actually received wins over what was issued, when they differ.
+  //
+  // Each issue arrives as the storeroom batches it was taken from, at their
+  // own prices (the storeroom is first in, first out too), so the kitchen's
+  // batches carry on where the storeroom's left off.
   const kitchen = kitchenDepartment(settings);
   const issues = (raw.issues ?? [])
     .filter((i) => i.department === kitchen && i.day)
-    .map((i) => ({
+    .flatMap((i) => issuedBatches(i).map((b) => ({
       day: i.day,
       ingredient_id: i.ingredient_id,
-      qty: Number(i.received ?? i.issued) || 0,
-      unit_cost: Number(i.unit_cost) || 0,
-    }));
+      qty: b.qty,
+      unit_cost: b.unitCost,
+    })));
 
   // A delivery into the storeroom is not stock in the kitchen. It arrives
   // there when it is issued, at the price in force on that day.
@@ -749,8 +789,7 @@ export function monthlyInsights(ds, month) {
 
   const closingStockValue = round(
     sum(ds.ingredients.filter((i) => i.active).map((i) => {
-      const stock = ds.ledger.stockOn(i.id, to);
-      return stock * ds.ledger.unitCostOn(i.id, to);
+      return ds.ledger.valueOn(i.id, to);
     })),
     2,
   );
@@ -911,7 +950,10 @@ export function stockReport(ds, asOf) {
     .filter((i) => i.active)
     .map((ing) => {
       const stock = ds.ledger.stockOn(ing.id, asOf);
-      const unitCost = ds.ledger.unitCostOn(ing.id, asOf);
+      const value = ds.ledger.valueOn(ing.id, asOf);
+      // What a unit on the shelf is worth across the batches there; with the
+      // shelf empty, the price the next one would be taken at.
+      const unitCost = stock > 1e-9 ? value / stock : ds.ledger.unitCostOn(ing.id, asOf);
       const used = sum(recent.map((d) => ds.usageByDay.get(d)?.get(ing.id) ?? 0));
       const dailyRate = used / servedDays;
       const daysCover = dailyRate > 1e-9 ? round(stock / dailyRate, 1) : null;
@@ -949,7 +991,8 @@ export function stockReport(ds, asOf) {
         stock: round(stock, 3),
         parLevel: par,
         unitCost: round(unitCost, 2),
-        value: round(stock * unitCost, 2),
+        // Every batch on the shelf at its own price.
+        value: round(value, 2),
         avgDailyUse: round(dailyRate, 3),
         daysCover,
         suggestedOrder: par > 0 && stock < par ? round(par - stock, 2) : 0,

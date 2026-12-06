@@ -4,6 +4,17 @@ import {
 import { assertDayWritable } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
 import { deliveryPlacer } from '../lib/store.js';
+import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
+import {
+  announceChanges, applyOdooChange, currentOf, referenceOf,
+} from '../lib/odoo-changes.js';
+
+/** Carry on after the response in the Worker; simply wait anywhere else. */
+async function later(ctx, task) {
+  const safe = Promise.resolve(task).catch(() => {});
+  if (ctx.executionContext?.waitUntil) ctx.executionContext.waitUntil(safe);
+  else await safe;
+}
 import {
   MAX_ORDERS, OdooError, configProblem, odooConfig, parsePoNumbers, readOrders, testConnection,
 } from '../lib/odoo.js';
@@ -93,6 +104,27 @@ export async function alreadyImported(db, lineIds) {
       // Before migration 0025 nothing can be on its way; the import works as it did.
       if (!isMissingTable(err)) throw err;
     }
+    try {
+      // Recorded, but waiting for an administrator to approve its new price.
+      // eslint-disable-next-line no-await-in-loop
+      const held = await db.prepare(
+        `SELECT day, odoo_line_id FROM price_holds
+         WHERE status = 'pending' AND odoo_line_id IN (${marks})`,
+      ).bind(...chunk).all();
+      for (const r of held.results ?? []) if (!out.has(r.odoo_line_id)) out.set(r.odoo_line_id, { id: null, day: r.day, held: true });
+    } catch (err) {
+      // Before update 0028 nothing is held.
+      if (!isMissingTable(err)) throw err;
+    }
+  }
+  // What each was recorded with, so a line Odoo has changed since can be told
+  // from one that is simply here already.
+  if (out.size) {
+    const current = await currentOf(db, [...out.keys()]);
+    for (const [id, done] of out) {
+      const ref = referenceOf(current.get(id));
+      if (ref) done.ref = ref;
+    }
   }
   return out;
 }
@@ -103,6 +135,9 @@ export async function alreadyImported(db, lineIds) {
  *   imported  — already recorded; importing again leaves it alone.
  *   expected  — on its way from Odoo (through Insight); it becomes stock when
  *               somebody taps Received under Purchases, not by importing.
+ *   changed   — recorded (or on its way), but Odoo's quantity or price is not
+ *               what was recorded. Importing follows Odoo (lib/odoo-changes.js).
+ *               `was` holds the figures recorded here.
  *   ignored   — somebody said this product is not breakfast.
  *   unmatched — nobody has said which ingredient it is yet. Skipped by an
  *               import until they do, then picked up by the next one.
@@ -120,8 +155,30 @@ export function classifyLine(line, { mappings, ingredients, imported }) {
       ignored: Boolean(map.ignored),
     };
   }
-  if (done?.expected) return { ...base, status: 'expected' };
-  if (done) return { ...base, status: 'imported', purchaseId: done.id, importedDay: done.day };
+  if (done) {
+    // Changed in Odoo since: worked out with the same match it was recorded
+    // with. A line since matched to a different item is left alone.
+    const item = map && !map.ignored && map.ingredient_id ? ingredients.get(map.ingredient_id) : null;
+    if (done.ref && item && done.ref.ingredientId === item.id) {
+      const factor = Number(map.factor) || 1;
+      const convertedQty = round4(line.qty * factor);
+      const unitCost = round4(line.unitPrice / factor);
+      if (Math.abs(convertedQty - done.ref.qty) > 0.00005 || Math.abs(unitCost - done.ref.unitCost) > 0.00005) {
+        return {
+          ...base,
+          status: 'changed',
+          ingredient: item,
+          convertedQty,
+          unitCost,
+          was: { qty: done.ref.qty, unitCost: done.ref.unitCost, where: done.ref.where },
+          purchaseId: done.id ?? null,
+          importedDay: done.day ?? null,
+        };
+      }
+    }
+    if (done.expected) return { ...base, status: 'expected' };
+    return { ...base, status: 'imported', purchaseId: done.id, importedDay: done.day };
+  }
   if (map?.ignored) return { ...base, status: 'ignored' };
 
   const ingredient = map?.ingredient_id ? ingredients.get(map.ingredient_id) : null;
@@ -179,6 +236,7 @@ function summarise(lines) {
     ready: ready.length,
     imported: count('imported'),
     expected: count('expected'),
+    changed: count('changed'),
     ignored: count('ignored'),
     unmatched: count('unmatched'),
     value: money(ready.reduce((sum, l) => sum + l.convertedQty * l.unitCost, 0)),
@@ -352,6 +410,10 @@ export async function importOrders(ctx) {
     // Odoo orders are deliveries like any other: into the storeroom, unless
     // the screen said straight to the kitchen.
     const placeOf = await deliveryPlacer(ctx.db, body.location);
+    const gate = await priceGate(ctx.db);
+    const who = ctx.session.user.name;
+    const heldLines = [];
+    const changes = [];
     const { orders, unknown } = await examine(ctx, names);
 
     const statements = [];
@@ -367,6 +429,8 @@ export async function importOrders(ctx) {
         vendor: order.vendor,
         day: null,
         recorded: 0,
+        held: 0,
+        changed: [],
         value: 0,
         skipped: order.summary.imported + order.summary.expected,
         ignored: order.summary.ignored,
@@ -379,6 +443,31 @@ export async function importOrders(ctx) {
         result.refused = `${order.name} is ${order.stateText}, so there is nothing agreed to import yet.`;
         continue;
       }
+      // Lines Odoo changed after they were recorded: followed now, each on
+      // the day it was recorded (lib/odoo-changes.js).
+      const changedLines = order.lines.filter((l) => l.status === 'changed');
+      if (changedLines.length) {
+        // eslint-disable-next-line no-await-in-loop
+        const current = await currentOf(ctx.db, changedLines.map((l) => l.lineId));
+        for (const line of changedLines) {
+          // eslint-disable-next-line no-await-in-loop
+          const change = await applyOdooChange(ctx.db, {
+            lineId: line.lineId,
+            cur: current.get(line.lineId),
+            next: { qty: line.convertedQty, unitCost: line.unitCost },
+            who: `${who} (${ctx.session.user.role})`,
+            name: line.ingredient.name,
+            gate,
+          });
+          if (change.outcome === 'same') continue;
+          const entry = {
+            item: line.ingredient.name, unit: line.ingredient.unit, po: order.name, ...change,
+          };
+          result.changed.push(entry);
+          changes.push({ ...entry, name: entry.item });
+        }
+      }
+
       const ready = order.lines.filter((l) => l.status === 'ready');
       if (!ready.length) continue;
 
@@ -398,6 +487,28 @@ export async function importOrders(ctx) {
 
       result.day = day;
       for (const line of ready) {
+        // A price that is not the last one paid waits for an administrator.
+        const previous = gate.previous(line.ingredient.id, line.unitCost);
+        if (previous != null) {
+          statements.push(holdLine(ctx.db, {
+            day,
+            ingredientId: line.ingredient.id,
+            qty: line.convertedQty,
+            unitCost: line.unitCost,
+            previous,
+            supplier: order.vendor,
+            note: !line.product || line.product === line.ingredient.name ? null : `Odoo: ${line.product}${line.uom ? ` (${line.uom})` : ''}`,
+            location: placeOf(line.ingredient.id),
+            po: order.name,
+            lineId: line.lineId,
+            source: 'odoo',
+            who,
+          }));
+          owners.push({ result, value: 0, held: true });
+          heldLines.push({ ingredientId: line.ingredient.id, qty: line.convertedQty, unitCost: line.unitCost, previous });
+          result.held += 1;
+          continue;
+        }
         statements.push(recordOdooLine(ctx.db, {
           day,
           ingredient: line.ingredient,
@@ -419,7 +530,7 @@ export async function importOrders(ctx) {
     }
 
     if (statements.length) {
-      const recorded = results.filter((r) => r.recorded);
+      const recorded = results.filter((r) => r.recorded || r.held);
       statements.push(
         ctx.db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)')
           .bind(
@@ -427,7 +538,7 @@ export async function importOrders(ctx) {
             'odoo.import',
             recorded.map((r) => r.name).join(', '),
             JSON.stringify({
-              orders: recorded.map((r) => ({ po: r.name, day: r.day, lines: r.recorded, value: r.value })),
+              orders: recorded.map((r) => ({ po: r.name, day: r.day, lines: r.recorded, held: r.held, value: r.value })),
               total,
             }),
           ),
@@ -435,20 +546,28 @@ export async function importOrders(ctx) {
       const outcome = await ctx.db.batch(statements);
       // A line somebody else recorded in the moment between reading and
       // writing is turned away by the index. Count it as skipped, not as new.
-      owners.forEach(({ result, value }, i) => {
+      owners.forEach(({ result, value, held }, i) => {
         if (outcome?.[i]?.meta?.changes !== 0) return;
-        result.recorded -= 1;
+        if (held) result.held -= 1;
+        else result.recorded -= 1;
         result.skipped += 1;
         result.value = money(result.value - value);
       });
       total = money(results.reduce((sum, r) => sum + r.value, 0));
+      if (heldLines.length) {
+        await later(ctx, announceHolds(ctx.db, ctx.env, { who, lines: heldLines, where: 'an Odoo import' }));
+      }
     }
+
+    if (changes.length) await later(ctx, announceChanges(ctx.db, ctx.env, { changes, who }));
 
     return json({
       ok: true,
       orders: results,
       unknown,
+      changed: changes.length,
       recorded: results.reduce((n, r) => n + r.recorded, 0),
+      held: results.reduce((n, r) => n + r.held, 0),
       total,
     });
   });

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { can } from '../app.js';
-import { fmtMoney, fmtNum, h, mount, toast } from '../util.js';
+import { fmtDay, fmtMoney, fmtNum, h, mount, toast } from '../util.js';
 import { bulkSelect, emptyState, modal, table } from './components.js';
 import { minutes, statusPill, timeOf } from './store-common.js';
 
@@ -185,9 +185,17 @@ export async function renderStore(params = {}) {
     function paintLines() {
       mount(linesHost, r.lines.map(lineCard));
       const giving = r.lines.filter((l) => answers.get(l.id).issued > 0).length;
-      const value = r.lines.reduce((n, l) => n + answers.get(l.id).issued * (stockById.get(l.ingredientId)?.unitCost ?? 0), 0);
+      // Several lines of one item come off the shelf one after another.
+      const taken = new Map();
+      const value = r.lines.reduce((n, l) => {
+        const item = stockById.get(l.ingredientId);
+        const q = answers.get(l.id).issued;
+        const before = taken.get(l.ingredientId) ?? 0;
+        taken.set(l.ingredientId, before + q);
+        return n + fifoCost(item, before + q) - fifoCost(item, before);
+      }, 0);
       summary.textContent = `Issuing ${giving} of ${r.lines.length} item${r.lines.length === 1 ? '' : 's'}`
-        + (can('store_issue') ? ` · ${fmtMoney(value)} at last cost` : '');
+        + (can('store_issue') ? ` · ${fmtMoney(value)}, oldest batches first` : '');
       issue.textContent = giving ? `Issue ${giving} item${giving === 1 ? '' : 's'}` : 'Issue';
       issue.disabled = !giving;
     }
@@ -333,7 +341,19 @@ function stockTable(items, reload) {
       { key: 'delivered', label: 'Delivered in', align: 'right', format: (v) => fmtNum(v, 2) },
       { key: 'issued', label: 'Issued out', align: 'right', format: (v) => fmtNum(v, 2) },
       anyScrapped ? { key: 'scrapped', label: 'Scrapped', align: 'right', format: (v) => (v ? fmtNum(v, 2) : h('span.muted', '—')) } : null,
-      { key: 'value', label: 'Value', align: 'right', format: (v) => fmtMoney(v, { withSymbol: false }) },
+      {
+        key: 'value',
+        label: 'Value',
+        align: 'right',
+        // First in, first out: the batches still on the shelf, each at its price.
+        format: (v, r) => h('div', fmtMoney(v, { withSymbol: false }),
+          (r.batches?.length ?? 0) > 1
+            ? h('small.muted', {
+              style: { display: 'block' },
+              title: r.batches.map((b) => `${fmtNum(b.qty, 2)} ${r.unit} at ${fmtMoney(b.unitCost)}${b.day ? ` (${fmtDay(b.day)})` : ''}`).join('\n'),
+            }, `${r.batches.length} batches · next at ${fmtMoney(r.nextCost, { withSymbol: false })}`)
+            : null),
+      },
       { key: 'low', label: '', format: (v, r) => (v ? h('span.pill.warn', r.stock <= 0 ? 'none left' : 'low') : null) },
       canScrap ? {
         key: 'id',
@@ -373,6 +393,23 @@ export async function resetToZero(where, item, reload) {
  * Scrap all of an item, or some of it, with the reason. It leaves the
  * storeroom and goes nowhere else: not to the kitchen, not into breakfast.
  */
+/**
+ * What taking `qty` off the shelf is worth, oldest batch first, as the server
+ * will cost it. Past the last batch, at the newest price.
+ */
+export function fifoCost(item, qty) {
+  let left = Number(qty) || 0;
+  let cost = 0;
+  for (const b of item?.batches ?? []) {
+    if (left <= 0) break;
+    const q = Math.min(b.qty, left);
+    cost += q * b.unitCost;
+    left -= q;
+  }
+  const last = item?.batches?.at(-1)?.unitCost ?? item?.nextCost ?? item?.unitCost ?? 0;
+  return cost + Math.max(left, 0) * last;
+}
+
 function scrapDialog(item, reload) {
   const amount = h('input', {
     type: 'number', min: 0, step: 'any', max: item.stock, value: item.stock, inputmode: 'decimal',
@@ -381,7 +418,7 @@ function scrapDialog(item, reload) {
   const worth = h('p.muted', { style: { fontSize: '.85rem', margin: '.2rem 0 0' } });
   const paint = () => {
     const n = Number(amount.value) || 0;
-    worth.textContent = `${fmtNum(n, 2)} ${item.unit} worth ${fmtMoney(n * (item.unitCost || 0))} at the last price paid. `
+    worth.textContent = `${fmtNum(n, 2)} ${item.unit} worth ${fmtMoney(fifoCost(item, n))}, taken from the oldest batches first. `
       + `${fmtNum(Math.max(item.stock - n, 0), 2)} ${item.unit} would stay in the storeroom.`;
   };
   amount.addEventListener('input', paint);

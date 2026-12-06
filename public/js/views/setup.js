@@ -412,6 +412,9 @@ function storeroomTab(settings, reload) {
   const approval = h('select',
     h('option', { value: '1', selected: settings.store_approval === '1' }, 'A manager approves first'),
     h('option', { value: '0', selected: settings.store_approval !== '1' }, 'Straight to the storeroom'));
+  const pricing = h('select',
+    h('option', { value: '1', selected: settings.price_approval !== '0' }, 'Waits for an administrator'),
+    h('option', { value: '0', selected: settings.price_approval === '0' }, 'Goes straight in'));
   const departments = h('textarea', {
     rows: 4,
     value: String(settings.store_departments || 'Kitchen'),
@@ -426,6 +429,8 @@ function storeroomTab(settings, reload) {
           store_departments: departments.value,
           // Only once the database can record an approval (update 0026).
           ...('store_approval' in settings ? { store_approval: approval.value === '1' } : {}),
+          // Only once the database can hold a price (update 0028).
+          ...('price_approval' in settings ? { price_approval: pricing.value === '1' } : {}),
         });
         state.settings = result.settings;
         toast('Storeroom saved', 'good');
@@ -445,11 +450,21 @@ function storeroomTab(settings, reload) {
         ? h('label.field', h('span', 'A request goes'), approval,
           hint('Managers approve under Approvals'))
         : null,
+      'price_approval' in settings
+        ? h('label.field', h('span', 'A delivery at a new price'), pricing,
+          hint('Decided under Approvals → Price changes'))
+        : null,
       h('label.field', { style: { gridColumn: '1 / -1' } }, h('span', 'Departments that can ask, one per line'), departments,
         hint('The first one is the breakfast kitchen'))),
     more('What the first department means',
-      h('p', 'What the storeroom issues to the first department becomes breakfast stock, valued at the price last '
-        + 'paid. What it issues to the others has left the storeroom and is theirs.')),
+      h('p', 'What the storeroom issues to the first department becomes breakfast stock, at the prices of the '
+        + 'storeroom batches it came from. What it issues to the others has left the storeroom and is theirs.')),
+    more('How stock is valued',
+      h('p', 'First in, first out. Every delivery is a batch at the price paid for it, and keeps that price until '
+        + 'it is used up. Whatever leaves (used, issued, scrapped) comes from the oldest batch first.'),
+      h('p', 'A delivery at a price that is not the last one paid waits, out of stock, until an administrator '
+        + 'approves the new price (a new batch at it) or rejects it (it goes in at the old price). '
+        + 'The rest of the delivery goes in at once.')),
     h('div.btn-row', { style: { marginTop: '1rem' } }, save),
   );
 }

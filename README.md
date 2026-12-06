@@ -153,7 +153,7 @@ unresolved rather than quietly clearing itself.
 | Feature | What it does |
 |---|---|
 | **People** | Individual accounts with their own list of sections they can open, enforced on the server rather than just hidden in the menu. Administrators sign in with an email address and password; cooks and managers use a PIN. |
-| **Closed periods** | Lock a date range once it has been reported on. Nothing inside it can be added, changed or deleted — by anyone, including an administrator, until it is reopened. |
+| **Closed periods** | Lock a date range once it has been reported on. Nothing inside it can be added, changed or deleted — by anyone, including an administrator, until it is reopened. Each month also closes by itself on the 7th of the month after (October on 7 November); the first six days are the time to finish it. The day can be changed, or switched off, under **Users & data → Closed periods**. Administrators are told when a month closes, with anything from it still waiting (prices, corrections, counts). A month reopened with **Reopen** is not closed again by itself. Odoo changes to a line in a closed month are not applied; administrators are told instead. |
 | **Bulk entry** | Download a spreadsheet template, fill in a backlog, upload it. Always previews before it writes. |
 | **Daily email** | A summary of each submitted day, with the analysis, to whichever addresses you choose. |
 | **Erase data** | Clear a trial run before going live, with a typed confirmation. Keeps people, settings and the ingredient list. |
@@ -187,12 +187,29 @@ managers hold the same permission for covering a shift.
 
 Worth reading once, because it determines what the reports mean.
 
-**Costing is weighted moving average.** Each delivery re-blends an ingredient's
-unit cost against what was already in the store. A kitchen restocks the same
-items constantly and nobody tracks which crate a tomato came from, so an average
-is both cheaper to compute and closer to how a chef reasons. A day's cost is
-that day's quantity at the average cost in force *on that day* — so a price rise
-mid-month shows up when it actually happened.
+**Costing is first in, first out (FIFO).** Every delivery is a batch at the
+price paid for it, and keeps that price until it is used up. Whatever leaves
+(used on the morning sheet, issued from the storeroom, scrapped, or found
+missing at a count) comes off the oldest batch first, at that batch's price,
+then the next. Stock is worth the sum of the batches still on the shelf. So a
+price rise reaches the cost of breakfast only once the cheaper stock has
+actually gone. The storeroom and the kitchen both keep batches: an issue takes
+the storeroom's oldest first and reaches the kitchen as those same batches, at
+those same prices. A count above the book adds a batch at the last price paid;
+used stock that was never keyed in as delivered is costed at the last price
+paid, and the next delivery fills that gap first.
+
+**A new price waits for an administrator.** When a delivery line's unit price
+is not what was last paid for the item, up or down, that line is held, out of
+stock, and the administrators are told (the bell, their phones, and an email).
+The rest of the delivery goes in at once. Under **Approvals → Price changes**
+an administrator approves it (the line goes into stock as a new batch at the
+new price) or rejects it (it goes in at the old price), one at a time or
+several ticked together. Either way it is dated the day it was delivered. This
+applies however the delivery came: the delivery form, an Odoo import, Insight,
+or *Received*. The first delivery of an item has nothing to compare with and
+goes straight in. Switch it off under *Setup → Storeroom → A delivery at a new
+price*. Needs update `0028_price_approval.sql`.
 
 **Book stock** = opening stock + purchases − recorded usage. It can go negative,
 and the system deliberately does not hide that: a negative balance means a
@@ -371,6 +388,24 @@ How it behaves:
 - **Importing the same PO again is safe.** Lines already recorded are skipped,
   so an order imported with two products still unmatched can be imported again
   once they are, and only those two come across.
+- **When Odoo changes a line after it was recorded** (its quantity or unit
+  price), the preview marks it **Changed in Odoo**, with the old and new
+  figures, and importing follows Odoo. The same happens when Insight sends a
+  changed line (it is still answered "already", with what changed).
+  - *On its way* (not received yet): the quantity and price waiting change.
+  - *Waiting for a price*: the line takes the new figures. If the price is now
+    the one last paid, nothing is left to approve and it goes into stock.
+  - *In stock*: a new quantity corrects the stock straight away. A new price
+    waits for an administrator under **Approvals → Price changes**, marked
+    *changed in Odoo*: approve and that delivery takes the new price; reject
+    and it keeps its own. If Odoo changes the price back before anybody
+    decides, it is withdrawn.
+  - *Received*: the quantity counted at the door stands; only what was ordered
+    is noted.
+  - *A closed month*: nothing moves, and administrators are told what Odoo says
+    now (the bell, their phones, an email).
+  - Every change is in the audit log with the old and new figures. A line
+    cancelled through Insight takes anything waiting for a price with it.
 - The supplier is the vendor's name as Odoo has it, and each line carries its
   PO number — shown in the Purchases list and in the CSV export.
 
@@ -432,11 +467,12 @@ How it behaves:
   the storeroom; once approved, the storeroom is alerted and it moves to its
   *To issue* list. The rest of a short issue stays approved. Set it to
   *Straight to the storeroom* to skip approval.
-- **Cost**: an issue is valued at the price last paid for the item, fixed on
-  the day it is issued.
+- **Cost**: an issue takes the storeroom's oldest batches first, at what each
+  cost (first in, first out), fixed on the day it is issued. A line that spans
+  two batches keeps both, and the kitchen receives them as two batches.
 - **Scrapping** (administrators, *Storeroom → Stock → Scrap*): writes all or
-  part of an item off the storeroom's shelf, with a reason, valued at the last
-  price paid. It leaves the storeroom and reaches nothing else: not the
+  part of an item off the storeroom's shelf, with a reason, valued at the
+  oldest batches it takes. It leaves the storeroom and reaches nothing else: not the
   kitchen, not the cost of breakfast. Needs update `0027_store_scraps.sql`.
 - **Reset to 0** (administrators, one line at a time): *Stock → All stock*
   sets an item's kitchen stock to zero as an accepted count dated today, so
@@ -456,8 +492,9 @@ How it behaves:
   enters what actually arrived. The kitchen's stock follows what it received,
   and the difference is flagged to the manager. Anything not confirmed within
   24 hours is taken as received, and shown as unconfirmed.
-- **Stock**: the storeroom's stock is what was there at the start, plus
-  deliveries into the storeroom, less what was issued. Kitchen stock is
+- **Stock**: the storeroom's stock is what was there at the start (at the
+  item's standard cost), plus deliveries into the storeroom, less what was
+  issued and scrapped, valued batch by batch. Kitchen stock is
   deliveries straight to the kitchen, plus the bakery, plus what the storeroom
   issued to the kitchen. What is issued to the other departments has left the
   storeroom and is theirs.
@@ -475,10 +512,10 @@ If the custom domain is not ready yet, comment out the `[[routes]]` block in
 `wrangler.toml` for this first deploy — Cloudflare rejects a route for a
 hostname it cannot resolve yet. You will get a `*.workers.dev` URL to test on.
 
-There is no Cron Trigger. The hourly tick existed for the maintenance store —
-opening scheduled counts and chasing tools that had not come back — and went
-with it. Nothing in the breakfast unit happens on a clock rather than when
-somebody presses a button.
+There is one Cron Trigger, once a day just after midnight UTC
+(`[triggers]` in `wrangler.toml`). It closes any month that is due: by default
+each month closes on the 7th of the month after (see **Closed periods** below).
+Opening the app does the same check, so a missed run catches up.
 
 ### 6. Point the domain at it
 
@@ -753,7 +790,9 @@ MANAGER_PIN=9999
 src/
   index.js            Worker entry: routing, auth endpoints
   lib/
-    ledger.js         Weighted-average costing and book stock, shared by both stores
+    ledger.js         FIFO costing and book stock, shared by both stores
+    fifo.js           Batches: first in, first out, each at its own price
+    prices.js         Holding a delivery line whose price changed
     analytics.js      Breakfast: daily / weekly / monthly / stock analysis
     auth.js           PIN login, signed session cookies
     http.js           JSON responses, input validation

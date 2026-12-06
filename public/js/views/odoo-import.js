@@ -67,6 +67,7 @@ export async function odooImportCard({ onImported }) {
   function effective(line) {
     if (line.status === 'imported') return { status: 'imported' };
     if (line.status === 'expected') return { status: 'expected' };
+    if (line.status === 'changed') return { status: 'changed' };
     const match = matchOf(line);
     if (match?.ignored) return { status: 'ignored', match };
     const ingredient = match?.ingredientId ? ingredientById.get(Number(match.ingredientId)) : null;
@@ -159,6 +160,23 @@ export async function odooImportCard({ onImported }) {
     } else if (eff.status === 'expected') {
       outcome = h('div.odoo-outcome', h('span.pill.info', 'on its way'),
         h('span.muted', ' — it is listed under On its way from Odoo; tap Received there when it arrives'));
+    } else if (eff.status === 'changed') {
+      // Recorded already, at figures Odoo no longer has. Importing follows Odoo.
+      const was = line.was ?? {};
+      const unit = line.ingredient?.unit ?? '';
+      const qtyMoved = Math.abs((was.qty ?? 0) - line.convertedQty) > 0.00005;
+      const priceMoved = Math.abs((was.unitCost ?? 0) - line.unitCost) > 0.00005;
+      const bits = [];
+      if (qtyMoved) bits.push(`${fmtNum(was.qty, 3)} → ${fmtNum(line.convertedQty, 3)} ${unit}`);
+      if (priceMoved) bits.push(`${fmtMoney(was.unitCost, { withSymbol: false })} → ${fmtMoney(line.unitCost, { withSymbol: false })} each`);
+      const what = was.where === 'expected' ? 'On its way: the waiting figures change.'
+        : priceMoved ? 'The new price waits for an administrator; a new quantity corrects stock now.'
+          : 'Stock is corrected to the new quantity.';
+      outcome = h('div',
+        h('div.odoo-outcome', h('span.pill.warn', 'Changed in Odoo'),
+          h('span', ` ${line.ingredient?.name ?? ''}: ${bits.join(' · ')}`)),
+        h('div.muted', { style: { fontSize: '.82rem' } },
+          `${what}${line.importedDay ? ` Recorded on ${fmtDay(line.importedDay)}.` : ''} A closed month is left as it is.`));
     } else if (eff.status === 'ignored') {
       outcome = h('div.odoo-outcome', h('span.pill', 'not breakfast — skipped'),
         h('button.btn-sm.btn-ghost', { onclick: () => setMatch(line, { ignored: false }) }, 'Undo'));
@@ -213,6 +231,7 @@ export async function odooImportCard({ onImported }) {
             ready.length ? h('span.pill.info', `${ready.length} to record · ${fmtMoney(value, { withSymbol: false })}`) : null,
             count('imported') ? h('span.pill', `${count('imported')} already in`) : null,
             count('expected') ? h('span.pill.info', `${count('expected')} on its way`) : null,
+            count('changed') ? h('span.pill.warn', `${count('changed')} changed in Odoo`) : null,
             count('ignored') ? h('span.pill', `${count('ignored')} not breakfast`) : null,
             count('unmatched') ? h('span.pill.warn', `${count('unmatched')} to match`) : null,
             !order.lines.length ? h('span.pill', 'no product lines') : null),
@@ -230,14 +249,20 @@ export async function odooImportCard({ onImported }) {
     const importable = preview.orders.filter((o) => o.importable);
     let ready = 0;
     let unmatched = 0;
+    let changed = 0;
     let value = 0;
     for (const order of importable) {
       for (const line of order.lines) {
         const eff = effective(line);
         if (eff.status === 'ready') { ready += 1; value += eff.qty * eff.unitCost; }
         if (eff.status === 'unmatched') unmatched += 1;
+        if (eff.status === 'changed') changed += 1;
       }
     }
+    const buttonText = [
+      ready ? `Import ${ready} line${ready === 1 ? '' : 's'}` : null,
+      changed ? `${ready ? 'apply' : 'Apply'} ${changed} change${changed === 1 ? '' : 's'}` : null,
+    ].filter(Boolean).join(' and ') || 'Save matches';
 
     mount(previewHost,
       preview.unknown.length
@@ -259,8 +284,7 @@ export async function odooImportCard({ onImported }) {
               h('div.muted', { style: { fontSize: '.82rem' } }, `${ready} line${ready === 1 ? '' : 's'}`
                 + (state.settings?.deliveries_to === 'store' ? ' · into the storeroom'
                   : state.settings?.deliveries_to === 'kitchen' ? ' · straight to the kitchen' : ''))),
-            h('button.btn-primary', { disabled: !ready && !edits.size, onclick: runImport },
-              ready ? `Import ${ready} line${ready === 1 ? '' : 's'}` : 'Save matches')))
+            h('button.btn-primary', { disabled: !ready && !changed && !edits.size, onclick: runImport }, buttonText)))
         : null,
     );
   }
@@ -307,8 +331,17 @@ export async function odooImportCard({ onImported }) {
       });
       edits.clear();
       showResult(result);
+      if (result.held) {
+        toast(`${result.held} line${result.held === 1 ? '' : 's'} at a new price ${result.held === 1 ? 'waits' : 'wait'} `
+          + 'for an administrator before going into stock', 'warn');
+      }
+      if (result.changed) {
+        toast(`${result.changed} line${result.changed === 1 ? '' : 's'} changed in Odoo — followed`, 'good');
+      }
       if (result.recorded) {
         toast(`Recorded ${result.recorded} line${result.recorded === 1 ? '' : 's'} — ${fmtMoney(result.total)}`, 'good');
+        onImported?.();
+      } else if (result.held || result.changed) {
         onImported?.();
       } else if (mappings.length) {
         toast('Matches saved', 'good');
@@ -329,10 +362,17 @@ export async function odooImportCard({ onImported }) {
             h('div', h('div.alert-title', `${o.name} was not recorded`), h('div.alert-detail', o.refused)));
         }
         const bits = [];
+        if (o.held) bits.push(`${o.held} at a new price, waiting for an administrator`);
+        for (const c of o.changed ?? []) {
+          const said = c.outcome === 'kept' ? 'closed month, left as it was'
+            : c.outcome === 'held' ? 'new price waiting for an administrator'
+              : 'updated';
+          bits.push(`${c.item} changed in Odoo: ${said}`);
+        }
         if (o.skipped) bits.push(`${o.skipped} already in`);
         if (o.ignored) bits.push(`${o.ignored} not breakfast`);
         if (o.unmatched.length) bits.push(`left out until matched: ${o.unmatched.join(', ')}`);
-        return h(`div.alert.${o.recorded ? 'good' : 'info'}`, h('div.alert-icon', o.recorded ? '✅' : 'ℹ️'),
+        return h(`div.alert.${o.recorded || o.changed?.length ? 'good' : 'info'}`, h('div.alert-icon', o.recorded || o.changed?.length ? '✅' : 'ℹ️'),
           h('div',
             h('div.alert-title', o.recorded
               ? `${o.name}: ${o.recorded} line${o.recorded === 1 ? '' : 's'} recorded on ${fmtDay(o.day)} · ${fmtMoney(o.value)}`

@@ -21,9 +21,11 @@ on:
       update:
         description: Which update to run
         required: true
-        default: 0027_store_scraps.sql
+        default: 0028_price_approval.sql
         type: choice
         options:
+          # A new price waits for an administrator; storeroom issues keep their batches.
+          - 0028_price_approval.sql
           # Scrapping storeroom stock: all or part of an item, with a reason.
           - 0027_store_scraps.sql
           # A manager approves a storeroom request before it is issued.
@@ -91,12 +93,13 @@ jobs:
               (SELECT COUNT(*) FROM pragma_table_info('ingredients') WHERE name = 'kind') AS has_0024,
               (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'odoo_expected') AS has_0025,
               (SELECT COUNT(*) FROM pragma_table_info('store_requests') WHERE name = 'approved_by') AS has_0026,
-              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'store_scraps') AS has_0027
+              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'store_scraps') AS has_0027,
+              (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'price_holds') AS has_0028
           " > state.json
           has() { node -e "const r=require('./state.json');console.log(r[0].results[0].has_$1)"; }
           has_0004=$(has 0004); has_0009=$(has 0009); has_0013=$(has 0013)
-          has_0022=$(has 0022); has_0024=$(has 0024); has_0025=$(has 0025); has_0026=$(has 0026); has_0027=$(has 0027)
-          for n in 0004 0009 0013 0022 0024 0025 0026 0027; do echo "has_$n=$(has $n)" >> "$GITHUB_OUTPUT"; done
+          has_0022=$(has 0022); has_0024=$(has 0024); has_0025=$(has 0025); has_0026=$(has 0026); has_0027=$(has 0027); has_0028=$(has 0028)
+          for n in 0004 0009 0013 0022 0024 0025 0026 0027 0028; do echo "has_$n=$(has $n)" >> "$GITHUB_OUTPUT"; done
           yn() { [ "$1" = "1" ] && echo yes || echo no; }
           {
             echo "### Breakfast database before this run"
@@ -111,6 +114,7 @@ jobs:
             echo "| 0025 Stock from Odoo, on its way | $(yn "$has_0025") |"
             echo "| 0026 Manager approves storeroom requests | $(yn "$has_0026") |"
             echo "| 0027 Scrapping storeroom stock | $(yn "$has_0027") |"
+            echo "| 0028 New prices wait for approval; FIFO batches | $(yn "$has_0028") |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run 0024_storeroom.sql
@@ -188,6 +192,25 @@ jobs:
           fi
           npx wrangler d1 execute breakfast --remote --file=./migrations/console/0027_store_scraps.sql
           echo "### Scrapping update applied: store_scraps created" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Creates a table, adds one column and one setting. The column cannot be
+      # added twice, so it checks first. Needs the storeroom (0024).
+      - name: Run 0028_price_approval.sql
+        if: inputs.update == '0028_price_approval.sql'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ "${{ steps.state.outputs.has_0028 }}" = "1" ]; then
+            echo "The price approval update is already in the database. Nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "${{ steps.state.outputs.has_0024 }}" != "1" ]; then
+            echo "::error::Run 0024 (storeroom) first; this adds a column to its issued lines."
+            exit 1
+          fi
+          npx wrangler d1 execute breakfast --remote --file=./migrations/console/0028_price_approval.sql
+          echo "### Price approval update applied: price_holds created, issued lines keep their batches" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run the notification updates
         if: inputs.update == 'notifications'

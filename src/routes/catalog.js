@@ -7,6 +7,15 @@ import { isDay } from '../util/dates.js';
 import { loadDataset } from '../lib/analytics.js';
 import { announce, readSettings } from '../lib/notify.js';
 import { deliveryPlacer } from '../lib/store.js';
+import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
+import { autoCloseMonths } from '../lib/autoclose.js';
+
+/** Carry on after the response in the Worker; simply wait anywhere else. */
+async function later(ctx, task) {
+  const safe = Promise.resolve(task).catch(() => {});
+  if (ctx.executionContext?.waitUntil) ctx.executionContext.waitUntil(safe);
+  else await safe;
+}
 
 const UNITS = ['kg', 'g', 'L', 'ml', 'pcs', 'pack', 'loaf', 'tray', 'crate', 'box', 'bottle'];
 
@@ -16,6 +25,10 @@ const PRIVATE_SETTINGS = new Set(['pin_pepper']);
 /** Catalogue + settings in one call — the app's cold-start payload. */
 export async function bootstrap(ctx) {
   const { db } = ctx;
+  // Close any month that is due (lib/autoclose.js). The Worker's daily
+  // schedule does this too; opening the app catches a run that was missed.
+  // After the response in the Worker, so nobody waits on it.
+  if (ctx.executionContext?.waitUntil) ctx.executionContext.waitUntil(autoCloseMonths(db).catch(() => {}));
   const [categories, ingredients, settings, suppliers] = await Promise.all([
     db.prepare('SELECT * FROM categories ORDER BY sort_order, name').all(),
     db.prepare(
@@ -406,6 +419,20 @@ export async function createPurchase(ctx) {
   }
 
   const location = (await deliveryPlacer(ctx.db, body.location))(ingredientId);
+
+  // Not the price last paid: it waits for an administrator, out of stock.
+  const previous = (await priceGate(ctx.db)).previous(ingredientId, unitCost);
+  if (previous != null) {
+    const who = ctx.session.user.name;
+    await holdLine(ctx.db, {
+      day, ingredientId, qty, unitCost, previous, supplier, note, location, who,
+    }).run();
+    await later(ctx, announceHolds(ctx.db, ctx.env, {
+      who, lines: [{ ingredientId, qty, unitCost, previous }],
+    }));
+    return json({ purchase: null, held: 1, heldLines: [{ ingredient_id: ingredientId, qty, unit_cost: unitCost, previous_cost: previous }] }, { status: 202 });
+  }
+
   try {
     const row = await ctx.db.prepare(
       `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note${location ? ', location' : ''})
@@ -450,8 +477,11 @@ export async function createDelivery(ctx) {
   // the item itself always does.
   const placeOf = await deliveryPlacer(ctx.db, body.location);
   const location = placeOf(null);
+  const gate = await priceGate(ctx.db);
+  const who = ctx.session.user.name;
 
   const statements = [];
+  const held = [];
   let total = 0;
 
   items.forEach((item, index) => {
@@ -463,6 +493,17 @@ export async function createDelivery(ctx) {
 
     total += qty * unitCost;
     const place = placeOf(ingredientId);
+
+    // A price that is not the last one paid waits for an administrator. The
+    // rest of the delivery goes in now.
+    const previous = gate.previous(ingredientId, unitCost);
+    if (previous != null) {
+      held.push({ ingredient_id: ingredientId, qty, unit_cost: unitCost, previous_cost: previous });
+      statements.push(holdLine(ctx.db, {
+        day, ingredientId, qty, unitCost, previous, supplier, note, location: place, who,
+      }));
+      return;
+    }
     statements.push(
       ctx.db.prepare(
         `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note${place ? ', location' : ''})
@@ -477,11 +518,19 @@ export async function createDelivery(ctx) {
         `${ctx.session.user.name} (${ctx.session.user.role})`,
         'delivery.create',
         day,
-        JSON.stringify({ supplier, location, lines: items.length, total: Math.round(total * 100) / 100 }),
+        JSON.stringify({
+          supplier, location, lines: items.length, held: held.length, total: Math.round(total * 100) / 100,
+        }),
       ),
   );
 
   await ctx.db.batch(statements);
+  if (held.length) {
+    await later(ctx, announceHolds(ctx.db, ctx.env, {
+      who,
+      lines: held.map((h) => ({ ingredientId: h.ingredient_id, qty: h.qty, unitCost: h.unit_cost, previous: h.previous_cost })),
+    }));
+  }
 
   return json({
     ok: true,
@@ -489,6 +538,8 @@ export async function createDelivery(ctx) {
     supplier,
     location,
     lines: items.length,
+    held: held.length,
+    heldLines: held,
     total: Math.round(total * 100) / 100,
   }, { status: 201 });
 }
@@ -680,6 +731,10 @@ const ALLOWED_SETTINGS = new Set([
   'deliveries_to', 'store_departments',
   // Whether a manager approves a request before the storeroom may issue it.
   'store_approval',
+  // Whether a delivery at a new price waits for an administrator.
+  'price_approval',
+  // The day of the following month a month closes by itself; 0 is never.
+  'auto_close_day',
 ]);
 
 const SETTING_RULES = {
@@ -694,6 +749,12 @@ const SETTING_RULES = {
   allow_recovery_pin: (value) => (bool(value, true) ? '1' : '0'),
   restrict_cooks_to_everyday: (value) => (bool(value, false) ? '1' : '0'),
   store_approval: (value) => (bool(value, true) ? '1' : '0'),
+  price_approval: (value) => (bool(value, true) ? '1' : '0'),
+  auto_close_day: (value) => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 0 || n > 28) throw badRequest('Choose a day from 1 to 28, or never');
+    return String(n);
+  },
   supplier_mode: (value) => {
     const mode = String(value);
     if (!['suggest', 'select', 'free', 'off'].includes(mode)) throw badRequest('Unknown supplier setting');

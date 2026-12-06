@@ -318,6 +318,63 @@ test('crates become eggs, and the line total holds', async () => {
   assert.equal(audit.length, 1);
 });
 
+test('an imported line at a new price waits for an administrator; the rest goes in', async () => {
+  const { db, sqlite } = database();
+  // Eggs were last bought at 2.80 each; the order says 3.
+  sqlite.exec("INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('2026-10-01', 900, 30, 2.8)");
+  const result = await call(importOrders, db, { pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD, SOAP] });
+  assert.equal(result.recorded, 1, 'the bread, bought for the first time');
+  assert.equal(result.held, 1);
+  assert.equal(result.orders[0].held, 1);
+  const hold = sqlite.prepare('SELECT * FROM price_holds').get();
+  assert.deepEqual([hold.odoo_line_id, hold.qty, hold.unit_cost, hold.previous_cost, hold.day, hold.source],
+    [101, 60, 3, 2.8, '2026-10-14', 'odoo']);
+
+  // Imported again while it waits: not held a second time, not recorded either.
+  const again = await call(importOrders, db, { pos: 'P02433' });
+  assert.equal(again.recorded, 0);
+  assert.equal(again.held, 0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM price_holds').get().n, 1);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM purchases WHERE odoo_line_id = 101').get().n, 0);
+});
+
+test('a line changed in Odoo since it was imported is shown as changed, and importing follows Odoo', async () => {
+  const { db, sqlite } = database();
+  await call(importOrders, db, { pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD, SOAP] });
+  // As recorded then: 50 eggs at 2.80, and bread as Odoo still has it.
+  sqlite.exec('UPDATE purchases SET qty = 50, unit_cost = 2.8 WHERE odoo_line_id = 101');
+
+  const seen = await call(preview, db, { pos: 'P02433' });
+  const eggs = seen.orders[0].lines.find((l) => l.lineId === 101);
+  assert.equal(eggs.status, 'changed');
+  assert.deepEqual([eggs.was.qty, eggs.was.unitCost, eggs.convertedQty, eggs.unitCost], [50, 2.8, 60, 3]);
+  assert.equal(seen.orders[0].lines.find((l) => l.lineId === 104).status, 'imported', 'unchanged stays as it was');
+  assert.equal(seen.orders[0].summary.changed, 1);
+
+  const result = await call(importOrders, db, { pos: 'P02433' });
+  assert.equal(result.changed, 1);
+  assert.equal(result.recorded, 0);
+  assert.equal(result.orders[0].changed[0].outcome, 'held', 'the price waits; the quantity does not');
+  const row = sqlite.prepare('SELECT qty, unit_cost FROM purchases WHERE odoo_line_id = 101').get();
+  assert.deepEqual([row.qty, row.unit_cost], [60, 2.8]);
+  const hold = sqlite.prepare('SELECT kind, unit_cost, previous_cost, qty FROM price_holds').get();
+  assert.deepEqual([hold.kind, hold.unit_cost, hold.previous_cost, hold.qty], ['reprice', 3, 2.8, 60]);
+
+  // Read again: waiting at Odoo's price, so nothing more has changed.
+  const again = await call(preview, db, { pos: 'P02433' });
+  assert.equal(again.orders[0].lines.find((l) => l.lineId === 101).status, 'imported');
+});
+
+test('a change in a closed month is not applied', async () => {
+  const { db, sqlite } = database();
+  await call(importOrders, db, { pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD, SOAP] });
+  sqlite.exec('UPDATE purchases SET qty = 50 WHERE odoo_line_id = 101');
+  sqlite.exec("INSERT INTO period_locks (from_day, to_day, reason) VALUES ('2026-10-01', '2026-10-31', 'October closed')");
+  const result = await call(importOrders, db, { pos: 'P02433' });
+  assert.equal(result.orders[0].changed[0].outcome, 'kept');
+  assert.equal(sqlite.prepare('SELECT qty FROM purchases WHERE odoo_line_id = 101').get().qty, 50);
+});
+
 test('importing the same PO twice records it once', async () => {
   const { db, sqlite } = database();
   await call(importOrders, db, { pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD, SOAP] });

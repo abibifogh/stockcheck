@@ -47,7 +47,7 @@ Restaurant bar' WHERE key = 'store_departments';
     INSERT INTO ingredients (id, category_id, name, unit, kind, default_unit_cost, store_opening) VALUES
       (950, 91, 'Toilet tissue', 'roll', 'supply', 4.5, 40),
       (951, 91, 'Dish soap', 'bottle', 'supply', 30, 0);
-    -- Milk was last bought at 14, which is what an issue is valued at.
+    -- 24 L of milk on the shelf at the start, at its standard 10; then 12 bought at 14.
     INSERT INTO purchases (day, ingredient_id, qty, unit_cost, location) VALUES ('2026-10-01', 900, 12, 14, 'store');
   `);
 
@@ -184,17 +184,43 @@ test('a short issue leaves the rest as a new waiting request', async () => {
   assert.equal(queue.waiting[0].follows, r.ref);
 });
 
-test('an issue is valued at the last price paid, and keeps it', async () => {
+test('an issue takes the storeroom\'s oldest batch first, at its own price, and keeps it', async () => {
   const { db, sqlite } = database();
   const r = await ask(db, [{ ingredient_id: 900, qty: 6 }]);
   const out = await call(issueRequest, db, KEEPER, { body: { lines: [{ id: r.lines[0].id, issued: 6 }] } }, r.id);
-  assert.equal(out.request.lines[0].unitCost, 14);
-  assert.equal(out.request.value, 84);
+  // From the 24 there at the start, at 10, not the 14 the newer batch cost.
+  assert.equal(out.request.lines[0].unitCost, 10);
+  assert.equal(out.request.value, 60);
 
   // A dearer delivery afterwards does not reprice what was already issued.
   sqlite.exec("INSERT INTO purchases (day, ingredient_id, qty, unit_cost, location) VALUES ('2026-10-20', 900, 12, 20, 'store')");
   const again = await call(listRequests, db, KEEPER);
-  assert.equal(again.requests.find((x) => x.id === r.id).value, 84);
+  assert.equal(again.requests.find((x) => x.id === r.id).value, 60);
+});
+
+test('an issue that spans two batches is costed at each, and the kitchen gets both', async () => {
+  const { db, sqlite } = database();
+  const first = await ask(db, [{ ingredient_id: 900, qty: 20 }]);
+  await call(issueRequest, db, KEEPER, { body: { lines: [{ id: first.lines[0].id, issued: 20 }] } }, first.id);
+  // 4 left at 10, then the 12 at 14.
+  const r = await ask(db, [{ ingredient_id: 900, qty: 10 }]);
+  const out = await call(issueRequest, db, KEEPER, { body: { lines: [{ id: r.lines[0].id, issued: 10 }] } }, r.id);
+  assert.equal(out.request.value, 4 * 10 + 6 * 14);
+  assert.equal(out.request.lines[0].unitCost, 12.4);
+  const kept = JSON.parse(sqlite.prepare('SELECT batches FROM store_request_lines WHERE id = ?').get(r.lines[0].id).batches);
+  assert.deepEqual(kept, [{ qty: 4, unitCost: 10 }, { qty: 6, unitCost: 14 }]);
+
+  // What is left on the shelf is the newer batch only.
+  const shelf = (await storeStock(db)).find((i) => i.id === 900);
+  assert.equal(shelf.stock, 6);
+  assert.equal(shelf.value, 6 * 14);
+  assert.deepEqual(shelf.batches.map((b) => [b.qty, b.unitCost]), [[6, 14]]);
+
+  // The kitchen holds 30: 24 at 10 and 6 at 14, and uses the cheaper first.
+  const ds = await loadDataset(db);
+  assert.equal(ds.ledger.stockOn(900, TODAY), 30);
+  assert.equal(ds.ledger.valueOn(900, TODAY), 24 * 10 + 6 * 14);
+  assert.deepEqual(ds.ledger.closing(900).batches.map((b) => [b.qty, b.unitCost]), [[24, 10], [6, 14]]);
 });
 
 test('nobody can issue the same request twice', async () => {
@@ -261,7 +287,7 @@ test('stock leaves the storeroom when issued, and reaches the kitchen', async ()
   assert.equal((await storeStock(db)).find((i) => i.id === 900).stock, 30);
   const ds = await loadDataset(db);
   assert.equal(ds.ledger.stockOn(900, TODAY), 6);
-  assert.equal(ds.ledger.unitCostOn(900, TODAY), 14, 'at the price it was issued at');
+  assert.equal(ds.ledger.unitCostOn(900, TODAY), 10, 'at the price of the batch it was issued from');
 });
 
 test('a delivery straight to the kitchen still goes straight to the kitchen', async () => {
@@ -358,10 +384,10 @@ test('the report adds up what was issued, by item and by department', async () =
   await call(issueRequest, db, KEEPER, { body: { lines: [{ id: b.lines[0].id, issued: 2 }] } }, b.id);
 
   const rep = await call(report, db, MANAGER);
-  // Milk 8 at 14 = 112; tissue 4 at its fallback 4.50 = 18.
-  assert.equal(rep.value, 130);
-  assert.deepEqual(rep.byItem.map((i) => [i.name, i.qty, i.value]), [['Fresh milk', 8, 112], ['Toilet tissue', 4, 18]]);
-  assert.deepEqual(rep.byDepartment, [{ name: 'Kitchen', value: 102 }, { name: 'Restaurant bar', value: 28 }]);
+  // Milk 8 from the opening batch at 10 = 80; tissue 4 at its standard 4.50 = 18.
+  assert.equal(rep.value, 98);
+  assert.deepEqual(rep.byItem.map((i) => [i.name, i.qty, i.value]), [['Fresh milk', 8, 80], ['Toilet tissue', 4, 18]]);
+  assert.deepEqual(rep.byDepartment, [{ name: 'Kitchen', value: 78 }, { name: 'Restaurant bar', value: 20 }]);
   assert.equal(rep.counts.full, 2);
   assert.ok(rep.low.some((i) => i.name === 'Dish soap'), 'none of it on the shelf');
 });
@@ -608,7 +634,9 @@ test('an administrator scraps some or all of an item, with a reason', async () =
   // 24 litres of milk at the start, 12 delivered in.
   const { item, scrapped, value } = await (await scrap(db, { ingredient_id: 900, qty: 10, reason: 'Spoiled' })).json();
   assert.equal(scrapped, 10);
-  assert.equal(value, 140, 'at the last price paid, 14');
+  // First in, first out: the 10 come off the 24 that were there at the start,
+  // at the item's standard cost of 10, not the 14 the new delivery cost.
+  assert.equal(value, 100);
   assert.equal(item.stock, 26);
   assert.equal(item.scrapped, 10);
 

@@ -391,10 +391,154 @@ test('the hand import leaves a line on its way to be received, not imported', as
   const { db } = database();
   await send(db, { action: 'offer', mode: 'store', lines: [line()] });
   const imported = await alreadyImported(db, [9123, 9124]);
-  assert.deepEqual(imported.get(9123), { expected: true });
+  assert.equal(imported.get(9123).expected, true);
+  // With what it is waiting at, so a change in Odoo can be told apart.
+  assert.deepEqual([imported.get(9123).ref.qty, imported.get(9123).ref.unitCost], [180, 3.1667]);
   assert.equal(imported.has(9124), false);
   const c = classifyLine({ lineId: 9123, productId: 77, uomId: 12, qty: 6, unitPrice: 95 }, {
     mappings: new Map(), ingredients: new Map(), imported,
   });
   assert.equal(c.status, 'expected');
+});
+
+// ---------------------------------------------------- a change of price --
+
+test('a line at a new price is held, not stock, and is not taken a second time', async () => {
+  const { db, sqlite } = database();
+  // Bread was last bought at 7; Insight sends it at 8.
+  sqlite.exec(`INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('${YESTERDAY}', 901, 10, 7)`);
+  const out = await send(db, { action: 'offer', mode: 'confirmed', lines: [line(), BREAD] });
+  assert.equal(out.body.lines['9123'].state, 'recorded', 'eggs, the first ever, go straight in');
+  assert.equal(out.body.lines['9124'].state, 'recorded', 'to Insight it is here');
+  assert.equal(out.body.lines['9124'].held, true);
+  assert.deepEqual(purchases(sqlite).map((r) => r.odoo_line_id), [null, 9123], 'the bread is not a purchase yet');
+
+  const hold = sqlite.prepare('SELECT * FROM price_holds WHERE odoo_line_id = 9124').get();
+  assert.deepEqual([hold.qty, hold.unit_cost, hold.previous_cost, hold.status, hold.source, hold.po_ref],
+    [30, 8, 7, 'pending', 'insight', 'P04131']);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM app_notices WHERE kind = 'price_change'").get().n, 1);
+
+  // Sent again, or brought in by hand by PO number: already here.
+  const again = await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  assert.equal(again.body.lines['9124'].state, 'already');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM price_holds').get().n, 1);
+  const imported = await alreadyImported(db, [9124]);
+  assert.equal(imported.get(9124)?.held, true);
+  const c = classifyLine({ lineId: 9124, productId: 78, uomId: 1, qty: 30, unitPrice: 8 }, {
+    mappings: new Map(), ingredients: new Map(), imported,
+  });
+  assert.equal(c.status, 'imported');
+});
+
+test('received at a new price: held, while the rest of the order goes in', async () => {
+  const { db, sqlite } = database();
+  sqlite.exec(`INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('${YESTERDAY}', 901, 10, 7)`);
+  await send(db, { action: 'offer', mode: 'store', lines: [line(), BREAD] });
+  const result = await receiveCall(db, { po: 'P04131' });
+  assert.equal(result.held, 1);
+  assert.deepEqual(purchases(sqlite).map((r) => r.odoo_line_id), [null, 9123]);
+  const hold = sqlite.prepare('SELECT * FROM price_holds WHERE odoo_line_id = 9124').get();
+  assert.equal(hold.day, TODAY, 'on the day it was received');
+  assert.equal(sqlite.prepare('SELECT state FROM odoo_expected WHERE odoo_line_id = 9124').get().state, 'received');
+});
+
+// ------------------------------------------------ Odoo changes a line --
+
+const priceHolds = (sqlite) => sqlite.prepare('SELECT * FROM price_holds ORDER BY id').all();
+
+test('on its way: a changed quantity and price replace what is waiting', async () => {
+  const { db, sqlite } = database();
+  await send(db, { action: 'offer', mode: 'store', lines: [line()] });
+  const out = await send(db, { action: 'offer', mode: 'store', lines: [line({ qty: 5, priceUnit: 99 })] });
+  const answer = out.body.lines['9123'];
+  assert.equal(answer.state, 'already', 'Insight sees the state it knows');
+  assert.equal(answer.changed.outcome, 'updated');
+  assert.deepEqual(answer.changed.from, { qty: 180, unitCost: 3.1667 });
+  assert.deepEqual(answer.changed.to, { qty: 150, unitCost: 3.3 });
+  const waiting = sqlite.prepare('SELECT qty, unit_cost, state FROM odoo_expected WHERE odoo_line_id = 9123').get();
+  assert.deepEqual({ ...waiting }, { qty: 150, unit_cost: 3.3, state: 'expected' });
+  assert.ok(sqlite.prepare("SELECT 1 FROM audit_log WHERE action = 'odoo.change'").get(), 'old and new are in the log');
+
+  // The same figures again: nothing more to do.
+  const same = await send(db, { action: 'offer', mode: 'store', lines: [line({ qty: 5, priceUnit: 99 })] });
+  assert.equal(same.body.lines['9123'].changed, undefined);
+});
+
+test('in stock: a new quantity corrects the stock straight away', async () => {
+  const { db, sqlite } = database();
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  const out = await send(db, { action: 'offer', mode: 'confirmed', lines: [{ ...BREAD, qty: 24 }] });
+  assert.equal(out.body.lines['9124'].changed.outcome, 'updated');
+  assert.equal(purchases(sqlite)[0].qty, 24);
+  assert.equal(priceHolds(sqlite).length, 0, 'the price did not change, so nothing to approve');
+});
+
+test('in stock: a new price waits for an administrator; changed back, it is withdrawn', async () => {
+  const { db, sqlite } = database();
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  const out = await send(db, { action: 'offer', mode: 'confirmed', lines: [{ ...BREAD, priceUnit: 9 }] });
+  assert.equal(out.body.lines['9124'].changed.outcome, 'held');
+  assert.equal(purchases(sqlite)[0].unit_cost, 8, 'stock keeps its price until somebody decides');
+  const [hold] = priceHolds(sqlite);
+  assert.deepEqual([hold.kind, hold.status, hold.unit_cost, hold.previous_cost, hold.purchase_id],
+    ['reprice', 'pending', 9, 8, purchases(sqlite)[0].id]);
+  const notice = sqlite.prepare("SELECT * FROM app_notices WHERE kind = 'odoo_changed'").get();
+  assert.equal(notice.audience, 'users');
+  assert.match(notice.body, /Bread, P04131: price 8\.00 → 9\.00/);
+
+  // Odoo changes it again before anybody decides: the waiting price follows.
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [{ ...BREAD, priceUnit: 9.5 }] });
+  assert.equal(priceHolds(sqlite).length, 1);
+  assert.equal(priceHolds(sqlite)[0].unit_cost, 9.5);
+
+  // And back to what is in stock: nothing is left to decide.
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  assert.equal(priceHolds(sqlite)[0].status, 'withdrawn');
+  assert.equal(purchases(sqlite)[0].unit_cost, 8);
+});
+
+test('a closed month: nothing moves, and administrators are told', async () => {
+  const { db, sqlite } = database();
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  sqlite.exec(`INSERT INTO period_locks (from_day, to_day, reason) VALUES ('${YESTERDAY}', '${YESTERDAY}', 'Closed for the test')`);
+  const out = await send(db, { action: 'offer', mode: 'confirmed', lines: [{ ...BREAD, qty: 20, priceUnit: 9 }] });
+  const answer = out.body.lines['9124'];
+  assert.equal(answer.changed.outcome, 'kept');
+  assert.match(answer.reason, /closed, so nothing moved/);
+  assert.equal(answer.qty, 30, 'what is here is what Insight is told');
+  assert.deepEqual([purchases(sqlite)[0].qty, purchases(sqlite)[0].unit_cost], [30, 8]);
+  assert.equal(priceHolds(sqlite).length, 0);
+  assert.match(sqlite.prepare("SELECT body FROM app_notices WHERE kind = 'odoo_changed'").get().body, /closed month: nothing moved/);
+});
+
+test('received: what came stands; only what was ordered follows Odoo', async () => {
+  const { db, sqlite } = database();
+  await send(db, { action: 'offer', mode: 'store', lines: [BREAD] });
+  await receiveCall(db, { po: 'P04131', lines: [{ lineId: 9124, qty: 28 }] });
+  await send(db, { action: 'offer', mode: 'store', lines: [{ ...BREAD, qty: 28 }] });
+  assert.equal(purchases(sqlite)[0].qty, 28, 'the 28 counted at the door');
+  assert.equal(sqlite.prepare('SELECT qty FROM odoo_expected WHERE odoo_line_id = 9124').get().qty, 28);
+});
+
+test('waiting for a price: Odoo going back to the price last paid puts it into stock', async () => {
+  const { db, sqlite } = database();
+  sqlite.exec(`INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('${YESTERDAY}', 901, 10, 7)`);
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] }); // 8: held against 7
+  assert.equal(priceHolds(sqlite)[0].status, 'pending');
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [{ ...BREAD, priceUnit: 7 }] });
+  const [hold] = priceHolds(sqlite);
+  assert.equal(hold.status, 'approved');
+  assert.equal(hold.decided_by, 'Odoo');
+  const bread = purchases(sqlite).find((r) => r.odoo_line_id === 9124);
+  assert.deepEqual([bread.qty, bread.unit_cost], [30, 7]);
+});
+
+test('cancelling a line that waits for a price withdraws it', async () => {
+  const { db, sqlite } = database();
+  sqlite.exec(`INSERT INTO purchases (day, ingredient_id, qty, unit_cost) VALUES ('${YESTERDAY}', 901, 10, 7)`);
+  await send(db, { action: 'offer', mode: 'confirmed', lines: [BREAD] });
+  const out = await send(db, { action: 'cancel', lineIds: [9124] });
+  assert.equal(out.body.lines['9124'].state, 'removed');
+  assert.equal(priceHolds(sqlite)[0].status, 'withdrawn');
+  assert.equal(sqlite.prepare('SELECT state FROM odoo_expected WHERE odoo_line_id = 9124').get().state, 'cancelled');
 });

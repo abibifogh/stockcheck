@@ -15,6 +15,8 @@ import * as catalog from './routes/catalog.js';
 import * as odoo from './routes/odoo.js';
 import * as odooStock from './routes/odoo-stock.js';
 import * as store from './routes/store.js';
+import * as prices from './routes/prices.js';
+import { autoCloseMonths } from './lib/autoclose.js';
 import * as insights from './routes/insights.js';
 import * as admin from './routes/admin.js';
 import * as push from './routes/push.js';
@@ -111,6 +113,11 @@ const ROUTES = [
   ['POST', '/api/store/scrap', 'users', store.scrapStock],
   ['POST', '/api/stock/reset', 'users', store.resetStock],
   ['GET', '/api/store/report', ['store_issue', 'reports'], store.report],
+
+  // A new price waits for an administrator. Whoever records deliveries can see
+  // what is waiting; only an administrator decides.
+  ['GET', '/api/price-holds', ['purchases', 'users'], prices.listHolds],
+  ['POST', '/api/price-holds/decide', 'users', prices.decideHolds],
 
   // Purchases read out of Odoo by PO number. Reading Odoo and recording what it
   // says is the same job as typing in a delivery, so it is the same permission.
@@ -214,6 +221,16 @@ function match(pattern, pathname) {
 }
 
 export default {
+  /**
+   * Once a day (wrangler.toml → triggers): close any month that is due.
+   * See lib/autoclose.js.
+   */
+  async scheduled(event, env, executionContext) {
+    executionContext.waitUntil(autoCloseMonths(env.DB).catch((err) => {
+      console.error('auto-close failed', err);
+    }));
+  },
+
   async fetch(request, env, executionContext) {
     const url = new URL(request.url);
 
