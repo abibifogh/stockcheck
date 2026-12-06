@@ -81,9 +81,10 @@ function priceApprovals(prices, reload) {
   const decide = async (rows, decision) => {
     const word = decision === 'approve' ? 'Approve' : 'Reject';
     const what = rows.length === 1 ? rows[0].name : `${rows.length} lines`;
+    const reprices = rows.some((r) => r.kind === 'reprice');
     const outcome = decision === 'approve'
-      ? 'They go into stock as new batches at the new price.'
-      : 'They go into stock at the price last paid.';
+      ? `They go into stock as new batches at the new price.${reprices ? ' Lines already in stock take the new price.' : ''}`
+      : `They go into stock at the price last paid.${reprices ? ' Lines already in stock keep their price.' : ''}`;
     const note = window.prompt(`${word} the new price for ${what}?\n\n${outcome}\n\nNote (optional):`, '');
     if (note === null) return false;
     try {
@@ -112,14 +113,20 @@ function priceApprovals(prices, reload) {
   const waiting = rows.length
     ? h('section.card', { style: { margin: 0 } },
       h('div.card-head', h('h2', 'Waiting for a price'),
-        h('span.card-note', 'Not in stock until you decide. The rest of each delivery went in already.')),
+        h('span.card-note', rows.some((r) => r.kind === 'reprice')
+          ? 'New lines wait out of stock; lines changed in Odoo stay in stock at their old price until you decide.'
+          : 'Not in stock until you decide. The rest of each delivery went in already.')),
       table([
         pick.column(rows),
         {
           key: 'name',
           label: 'Item',
-          format: (v, r) => h('div', h('div', v),
-            h('small.muted', [r.supplier, r.po, r.location === 'kitchen' ? 'to the kitchen' : r.location === 'store' ? 'to the storeroom' : null]
+          format: (v, r) => h('div',
+            h('div', v, r.kind === 'reprice'
+              ? h('span.pill.info', { style: { marginLeft: '.35rem' }, title: 'Already in stock. Odoo changed its price afterwards.' }, 'changed in Odoo')
+              : null),
+            h('small.muted', [r.supplier, r.po, r.kind === 'reprice' ? 'already in stock'
+              : r.location === 'kitchen' ? 'to the kitchen' : r.location === 'store' ? 'to the storeroom' : null]
               .filter(Boolean).join(' · '))),
         },
         { key: 'day', label: 'Delivered', format: (v) => fmtDay(v) },
@@ -154,7 +161,7 @@ function priceApprovals(prices, reload) {
           key: 'status',
           label: 'Decision',
           format: (v, r) => h('div',
-            h(`span.pill${v === 'approved' ? '.good' : ''}`, v === 'approved' ? 'New price' : 'Old price'),
+            h(`span.pill${v === 'approved' ? '.good' : ''}`, v === 'approved' ? 'New price' : v === 'withdrawn' ? 'Withdrawn' : 'Old price'),
             h('small.muted', { style: { display: 'block' } }, `${r.decidedBy ?? ''}${r.decisionNote ? ` · ${r.decisionNote}` : ''}`)),
         },
       ], prices.decided))

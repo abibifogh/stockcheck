@@ -2,7 +2,7 @@ import {
   HttpError, badRequest, isMissingTable, json, readJson, str,
 } from '../lib/http.js';
 import { assertDayWritable } from '../lib/locks.js';
-import { describeChange } from '../lib/prices.js';
+import { describeChange, settleHold } from '../lib/prices.js';
 
 /**
  * Price changes waiting for an administrator (see lib/prices.js).
@@ -43,6 +43,7 @@ const shape = (r) => {
     location: r.location ?? null,
     po: r.po_ref ?? null,
     source: r.source,
+    kind: r.kind ?? 'new',
     status: r.status,
     recordedBy: r.recorded_by ?? null,
     createdAt: r.created_at,
@@ -109,52 +110,31 @@ export async function decideHolds(ctx) {
         continue;
       }
 
-      // eslint-disable-next-line no-await-in-loop
-      const claimed = await ctx.db.prepare(
-        `UPDATE price_holds SET status = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ?
-          WHERE id = ? AND status = 'pending'`,
-      ).bind(decision, who, note, id).run();
-      if (!claimed.meta?.changes) { skipped.push({ id, name: row.item_name, why: 'decided by somebody else a moment ago' }); continue; }
-
+      const reprice = (row.kind ?? 'new') === 'reprice';
+      if (reprice && decision === 'approved' && !row.purchase_id) {
+        skipped.push({ id, name: row.item_name, why: 'the delivery it would re-price has been deleted' });
+        continue;
+      }
       const unitCost = decision === 'approved' ? Number(row.unit_cost) : Number(row.previous_cost);
-      const location = row.location ?? null;
-      let purchase;
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        purchase = await ctx.db.prepare(
-          `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note, po_ref, odoo_line_id${location ? ', location' : ''})
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?${location ? ', ?' : ''}) RETURNING id`,
-        ).bind(
-          row.day, row.ingredient_id, row.qty, unitCost, row.supplier ?? null, row.note ?? null,
-          row.po_ref ?? null, row.odoo_line_id ?? null, ...(location ? [location] : []),
-        ).first();
-      } catch (err) {
-        // Put it back as it was, so it can be decided again.
-        // eslint-disable-next-line no-await-in-loop
-        await ctx.db.prepare(
-          "UPDATE price_holds SET status = 'pending', decided_by = NULL, decided_at = NULL, decision_note = NULL WHERE id = ?",
-        ).bind(id).run().catch(() => {});
-        throw err;
-      }
+      // eslint-disable-next-line no-await-in-loop
+      const settled = await settleHold(ctx.db, row, { status: decision, unitCost, who, note });
+      if (!settled.claimed) { skipped.push({ id, name: row.item_name, why: 'decided by somebody else a moment ago' }); continue; }
+      const purchase = { id: settled.purchaseId };
 
       // eslint-disable-next-line no-await-in-loop
-      await ctx.db.batch([
-        ctx.db.prepare('UPDATE price_holds SET purchase_id = ? WHERE id = ?').bind(purchase.id, id),
-        ctx.db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)').bind(
-          `${who} (${ctx.session.user.role})`,
-          decision === 'approved' ? 'price.approve' : 'price.reject',
-          row.item_name,
-          JSON.stringify({
-            day: row.day, qty: row.qty, price: describeChange(row.previous_cost, row.unit_cost), recordedAt: unitCost, note,
-          }),
-        ),
-      ]);
-      if (row.odoo_line_id) {
-        // What Odoo said was coming now points at the purchase it became.
-        // eslint-disable-next-line no-await-in-loop
-        await ctx.db.prepare('UPDATE odoo_expected SET purchase_id = ? WHERE odoo_line_id = ? AND purchase_id IS NULL')
-          .bind(purchase.id, row.odoo_line_id).run().catch(() => {});
-      }
+      await ctx.db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)').bind(
+        `${who} (${ctx.session.user.role})`,
+        decision === 'approved' ? 'price.approve' : 'price.reject',
+        row.item_name,
+        JSON.stringify({
+          day: row.day,
+          qty: row.qty,
+          kind: row.kind ?? 'new',
+          price: describeChange(row.previous_cost, row.unit_cost),
+          recordedAt: unitCost,
+          note,
+        }),
+      ).run();
       done.push({ id, name: row.item_name, unitCost, purchaseId: purchase.id });
     }
 

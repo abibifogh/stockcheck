@@ -10,8 +10,13 @@
 --
 -- The first delivery of an item has nothing to compare with and is never held.
 --
--- `odoo_line_id` is unique, as it is on purchases, so a line from Odoo that is
--- waiting here is not imported a second time while it waits.
+-- `kind` 'reprice' is a line already in stock whose price Odoo changed
+-- afterwards: approving changes that purchase's price; rejecting leaves it.
+-- `status` is pending, approved, rejected, or withdrawn (Odoo changed it back,
+-- or the order line was cancelled, before anybody decided).
+--
+-- `odoo_line_id` is unique among the lines waiting, so a line from Odoo that
+-- is waiting here is not taken a second time while it waits.
 CREATE TABLE IF NOT EXISTS price_holds (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   day            TEXT    NOT NULL,
@@ -25,6 +30,7 @@ CREATE TABLE IF NOT EXISTS price_holds (
   po_ref         TEXT,
   odoo_line_id   INTEGER,
   source         TEXT    NOT NULL DEFAULT 'delivery',
+  kind           TEXT    NOT NULL DEFAULT 'new',
   status         TEXT    NOT NULL DEFAULT 'pending',
   recorded_by    TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -34,7 +40,8 @@ CREATE TABLE IF NOT EXISTS price_holds (
   purchase_id    INTEGER REFERENCES purchases (id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_price_holds_status ON price_holds (status, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_price_holds_odoo ON price_holds (odoo_line_id) WHERE odoo_line_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_price_holds_odoo ON price_holds (odoo_line_id)
+  WHERE odoo_line_id IS NOT NULL AND status = 'pending';
 
 -- The storeroom batches each issued line was taken from, oldest first, as
 -- JSON: [{"qty": 10, "unitCost": 14}, ...]. The kitchen receives them as those

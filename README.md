@@ -388,6 +388,24 @@ How it behaves:
 - **Importing the same PO again is safe.** Lines already recorded are skipped,
   so an order imported with two products still unmatched can be imported again
   once they are, and only those two come across.
+- **When Odoo changes a line after it was recorded** (its quantity or unit
+  price), the preview marks it **Changed in Odoo**, with the old and new
+  figures, and importing follows Odoo. The same happens when Insight sends a
+  changed line (it is still answered "already", with what changed).
+  - *On its way* (not received yet): the quantity and price waiting change.
+  - *Waiting for a price*: the line takes the new figures. If the price is now
+    the one last paid, nothing is left to approve and it goes into stock.
+  - *In stock*: a new quantity corrects the stock straight away. A new price
+    waits for an administrator under **Approvals → Price changes**, marked
+    *changed in Odoo*: approve and that delivery takes the new price; reject
+    and it keeps its own. If Odoo changes the price back before anybody
+    decides, it is withdrawn.
+  - *Received*: the quantity counted at the door stands; only what was ordered
+    is noted.
+  - *A closed month*: nothing moves, and administrators are told what Odoo says
+    now (the bell, their phones, an email).
+  - Every change is in the audit log with the old and new figures. A line
+    cancelled through Insight takes anything waiting for a price with it.
 - The supplier is the vendor's name as Odoo has it, and each line carries its
   PO number — shown in the Purchases list and in the CSV export.
 

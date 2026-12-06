@@ -248,3 +248,20 @@ test('an issue after an approved price takes the old batch first, then the new',
   assert.deepEqual(shelf.batches.map((b) => [b.qty, b.unitCost]), [[9, 16]]);
   assert.ok(sqlite.prepare('SELECT batches FROM store_request_lines WHERE id = ?').get(request.lines[0].id).batches);
 });
+
+test('a re-price: approved, the delivery already in stock takes the new price; rejected, it keeps its own', async () => {
+  const { db, sqlite } = database();
+  const milk = sqlite.prepare("SELECT id FROM purchases WHERE ingredient_id = 900").get().id;
+  const sugar = sqlite.prepare("SELECT id FROM purchases WHERE ingredient_id = 901").get().id;
+  sqlite.exec(`INSERT INTO price_holds (day, ingredient_id, qty, unit_cost, previous_cost, kind, source, purchase_id, odoo_line_id)
+               VALUES ('2026-10-01', 900, 12, 15, 14, 'reprice', 'odoo', ${milk}, 7001),
+                      ('2026-10-01', 901, 10, 22, 20, 'reprice', 'odoo', ${sugar}, 7002)`);
+  const [a, b] = (await call(listHolds, db, ADMIN)).pending;
+  assert.equal(a.kind, 'reprice');
+
+  await decide(db, [a.id], 'approve');
+  await decide(db, [b.id], 'reject');
+  assert.deepEqual(bought(sqlite, 900), [{ day: '2026-10-01', qty: 12, unit_cost: 15, location: 'store' }], 're-priced, not added again');
+  assert.deepEqual(bought(sqlite, 901), [{ day: '2026-10-01', qty: 10, unit_cost: 20, location: 'store' }]);
+  assert.equal((await storeStock(db)).find((i) => i.id === 900).value, 12 * 15);
+});

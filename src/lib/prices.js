@@ -101,3 +101,57 @@ export async function announceHolds(db, env, { who, lines, where = 'a delivery' 
     // Telling people is best effort.
   }
 }
+
+/**
+ * Settle one waiting line: claim it, then put it where the decision says.
+ *
+ * `row` is the price_holds row. `status` is approved, rejected or withdrawn.
+ *
+ *   kind 'new'     — not in stock yet. Approved or rejected, it becomes a
+ *                    purchase at `unitCost`; withdrawn, it becomes nothing.
+ *   kind 'reprice' — already in stock. Approved, that purchase takes the new
+ *                    price; rejected or withdrawn, it keeps the one it has.
+ *
+ * Claimed first, so two people (or Odoo and a person) cannot settle the same
+ * line twice. Returns { claimed: false } when somebody else got there first.
+ */
+export async function settleHold(db, row, { status, unitCost = null, who, note = null }) {
+  const claimed = await db.prepare(
+    `UPDATE price_holds SET status = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ?
+      WHERE id = ? AND status = 'pending'`,
+  ).bind(status, who, note, row.id).run();
+  if (!claimed.meta?.changes) return { claimed: false };
+
+  if ((row.kind ?? 'new') === 'reprice') {
+    if (status === 'approved' && row.purchase_id) {
+      await db.prepare('UPDATE purchases SET unit_cost = ? WHERE id = ?').bind(unitCost ?? row.unit_cost, row.purchase_id).run();
+    }
+    return { claimed: true, purchaseId: row.purchase_id ?? null };
+  }
+  if (status === 'withdrawn') return { claimed: true, purchaseId: null };
+
+  const location = row.location ?? null;
+  let purchase;
+  try {
+    purchase = await db.prepare(
+      `INSERT INTO purchases (day, ingredient_id, qty, unit_cost, supplier, note, po_ref, odoo_line_id${location ? ', location' : ''})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?${location ? ', ?' : ''}) RETURNING id`,
+    ).bind(
+      row.day, row.ingredient_id, row.qty, unitCost, row.supplier ?? null, row.note ?? null,
+      row.po_ref ?? null, row.odoo_line_id ?? null, ...(location ? [location] : []),
+    ).first();
+  } catch (err) {
+    // Put it back as it was, so it can be decided again.
+    await db.prepare(
+      "UPDATE price_holds SET status = 'pending', decided_by = NULL, decided_at = NULL, decision_note = NULL WHERE id = ?",
+    ).bind(row.id).run().catch(() => {});
+    throw err;
+  }
+  await db.prepare('UPDATE price_holds SET purchase_id = ? WHERE id = ?').bind(purchase.id, row.id).run();
+  if (row.odoo_line_id) {
+    // What Odoo said was coming now points at the purchase it became.
+    await db.prepare('UPDATE odoo_expected SET purchase_id = ? WHERE odoo_line_id = ? AND purchase_id IS NULL')
+      .bind(purchase.id, row.odoo_line_id).run().catch(() => {});
+  }
+  return { claimed: true, purchaseId: purchase.id };
+}

@@ -7,6 +7,9 @@ import { notify } from '../lib/notify.js';
 import { pushToPeople } from '../lib/push.js';
 import { deliveryPlacer } from '../lib/store.js';
 import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
+import {
+  announceChanges, applyOdooChange, currentOf, hasChanged, referenceOf,
+} from '../lib/odoo-changes.js';
 import { isDay, todayIn } from '../util/dates.js';
 import {
   activeIngredients, classifyLine, loadMappings, recordOdooLine, round4, writeMappings,
@@ -210,6 +213,8 @@ async function offer(ctx, body) {
     loadMappings(db), activeIngredients(db), statesOf(db, ids), deliveryPlacer(db), timezoneOf(db), priceGate(db),
   ]);
   const heldLines = [];
+  const changes = [];
+  const current = await currentOf(db, ids);
   const today = todayIn(timezone);
   const dayFor = new Map();
   const whyNot = new Map();
@@ -240,6 +245,30 @@ async function offer(ctx, body) {
       answers[key] = {
         state: 'already', current: now.state, item: now.item, qty: now.qty, unitCost: now.unitCost, reason: null,
       };
+      // Here already, but Odoo's figures have changed since: follow them
+      // (lib/odoo-changes.js). Still answered "already", with what changed,
+      // so nothing on Insight's side has to learn a new state.
+      const c = now.state === 'cancelled' ? null : classifyLine(line, { mappings, ingredients, imported: new Map() });
+      const cur = c?.status === 'ready' ? current.get(line.lineId) : null;
+      const ref = referenceOf(cur);
+      const next = c ? { qty: c.convertedQty, unitCost: c.unitCost } : null;
+      if (ref && ref.ingredientId === c.ingredient.id && hasChanged(cur, next)) {
+        // eslint-disable-next-line no-await-in-loop
+        const change = await applyOdooChange(db, {
+          lineId: line.lineId, cur, next, who: INSIGHT, name: c.ingredient.name, gate,
+        });
+        if (change.outcome !== 'same') {
+          Object.assign(answers[key], {
+            qty: change.outcome === 'kept' ? now.qty : change.to.qty,
+            unitCost: change.outcome === 'updated' ? change.to.unitCost : now.unitCost,
+            reason: change.reason,
+            changed: { outcome: change.outcome, from: change.from, to: change.to },
+          });
+          changes.push({
+            name: c.ingredient.name, unit: c.ingredient.unit, po: line.po, ...change,
+          });
+        }
+      }
       continue;
     }
 
@@ -332,6 +361,7 @@ async function offer(ctx, body) {
 
   const arriving = written.filter(([, a]) => a.state === 'expected');
   if (arriving.length) await later(ctx, tellStorekeepers(db, arriving));
+  if (changes.length) await later(ctx, announceChanges(db, ctx.env, { changes, who: 'Insight' }));
   // Not the ones somebody else recorded a moment before.
   const stillHeld = heldLines.filter((h) => h.answer.state !== 'already');
   if (stillHeld.length) {
@@ -381,6 +411,9 @@ async function cancel(ctx, body) {
   const { db } = ctx;
   const ids = lineIdsFrom(body);
   const states = await statesOf(db, ids);
+  // Anything waiting for a price on these lines is withdrawn with them.
+  const waiting = await currentOf(db, ids);
+  const withdraw = [];
   const lines = {};
   const statements = [];
   const done = [];
@@ -416,14 +449,18 @@ async function cancel(ctx, body) {
         "UPDATE odoo_expected SET state = 'cancelled', cancelled_at = datetime('now'), purchase_id = NULL WHERE odoo_line_id = ?",
       ).bind(id));
     } else {
-      // Recorded straight away: keep a cancelled row, so status says so later.
-      const p = s.purchase;
-      statements.push(db.prepare(
-        `INSERT OR REPLACE INTO odoo_expected
-           (odoo_line_id, po, supplier, ingredient_id, qty, unit_cost, state, cancelled_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'cancelled', datetime('now'))`,
-      ).bind(id, p.po_ref || '', p.supplier, p.ingredient_id, p.qty, p.unit_cost));
+      // Recorded straight away (or waiting for a price, with no purchase yet):
+      // keep a cancelled row, so status says so later.
+      const p = s.purchase ?? waiting.get(id)?.hold;
+      if (p) {
+        statements.push(db.prepare(
+          `INSERT OR REPLACE INTO odoo_expected
+             (odoo_line_id, po, supplier, ingredient_id, qty, unit_cost, state, cancelled_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'cancelled', datetime('now'))`,
+        ).bind(id, p.po_ref || '', p.supplier, p.ingredient_id, p.qty, p.unit_cost));
+      }
     }
+    withdraw.push(id);
     done.push({ line: id, was: s.state, day: s.purchase?.day ?? null, qty: s.purchase?.qty ?? null });
     lines[key] = { state: 'removed', reason: null };
   }
@@ -431,6 +468,14 @@ async function cancel(ctx, body) {
   if (statements.length) {
     statements.push(audit(db, 'odoo.cancel', ids.join(', ').slice(0, 300), { lines: done }));
     await db.batch(statements);
+  }
+  for (const id of withdraw) {
+    // eslint-disable-next-line no-await-in-loop
+    await db.prepare(
+      `UPDATE price_holds SET status = 'withdrawn', decided_by = 'Odoo', decided_at = datetime('now'),
+              decision_note = 'The order line was cancelled'
+        WHERE odoo_line_id = ? AND status = 'pending'`,
+    ).bind(id).run().catch(() => {});
   }
   return json({ ok: true, lines });
 }

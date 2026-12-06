@@ -5,6 +5,9 @@ import { assertDayWritable } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
 import { deliveryPlacer } from '../lib/store.js';
 import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
+import {
+  announceChanges, applyOdooChange, currentOf, referenceOf,
+} from '../lib/odoo-changes.js';
 
 /** Carry on after the response in the Worker; simply wait anywhere else. */
 async function later(ctx, task) {
@@ -114,6 +117,15 @@ export async function alreadyImported(db, lineIds) {
       if (!isMissingTable(err)) throw err;
     }
   }
+  // What each was recorded with, so a line Odoo has changed since can be told
+  // from one that is simply here already.
+  if (out.size) {
+    const current = await currentOf(db, [...out.keys()]);
+    for (const [id, done] of out) {
+      const ref = referenceOf(current.get(id));
+      if (ref) done.ref = ref;
+    }
+  }
   return out;
 }
 
@@ -123,6 +135,9 @@ export async function alreadyImported(db, lineIds) {
  *   imported  — already recorded; importing again leaves it alone.
  *   expected  — on its way from Odoo (through Insight); it becomes stock when
  *               somebody taps Received under Purchases, not by importing.
+ *   changed   — recorded (or on its way), but Odoo's quantity or price is not
+ *               what was recorded. Importing follows Odoo (lib/odoo-changes.js).
+ *               `was` holds the figures recorded here.
  *   ignored   — somebody said this product is not breakfast.
  *   unmatched — nobody has said which ingredient it is yet. Skipped by an
  *               import until they do, then picked up by the next one.
@@ -140,8 +155,30 @@ export function classifyLine(line, { mappings, ingredients, imported }) {
       ignored: Boolean(map.ignored),
     };
   }
-  if (done?.expected) return { ...base, status: 'expected' };
-  if (done) return { ...base, status: 'imported', purchaseId: done.id, importedDay: done.day };
+  if (done) {
+    // Changed in Odoo since: worked out with the same match it was recorded
+    // with. A line since matched to a different item is left alone.
+    const item = map && !map.ignored && map.ingredient_id ? ingredients.get(map.ingredient_id) : null;
+    if (done.ref && item && done.ref.ingredientId === item.id) {
+      const factor = Number(map.factor) || 1;
+      const convertedQty = round4(line.qty * factor);
+      const unitCost = round4(line.unitPrice / factor);
+      if (Math.abs(convertedQty - done.ref.qty) > 0.00005 || Math.abs(unitCost - done.ref.unitCost) > 0.00005) {
+        return {
+          ...base,
+          status: 'changed',
+          ingredient: item,
+          convertedQty,
+          unitCost,
+          was: { qty: done.ref.qty, unitCost: done.ref.unitCost, where: done.ref.where },
+          purchaseId: done.id ?? null,
+          importedDay: done.day ?? null,
+        };
+      }
+    }
+    if (done.expected) return { ...base, status: 'expected' };
+    return { ...base, status: 'imported', purchaseId: done.id, importedDay: done.day };
+  }
   if (map?.ignored) return { ...base, status: 'ignored' };
 
   const ingredient = map?.ingredient_id ? ingredients.get(map.ingredient_id) : null;
@@ -199,6 +236,7 @@ function summarise(lines) {
     ready: ready.length,
     imported: count('imported'),
     expected: count('expected'),
+    changed: count('changed'),
     ignored: count('ignored'),
     unmatched: count('unmatched'),
     value: money(ready.reduce((sum, l) => sum + l.convertedQty * l.unitCost, 0)),
@@ -375,6 +413,7 @@ export async function importOrders(ctx) {
     const gate = await priceGate(ctx.db);
     const who = ctx.session.user.name;
     const heldLines = [];
+    const changes = [];
     const { orders, unknown } = await examine(ctx, names);
 
     const statements = [];
@@ -391,6 +430,7 @@ export async function importOrders(ctx) {
         day: null,
         recorded: 0,
         held: 0,
+        changed: [],
         value: 0,
         skipped: order.summary.imported + order.summary.expected,
         ignored: order.summary.ignored,
@@ -403,6 +443,31 @@ export async function importOrders(ctx) {
         result.refused = `${order.name} is ${order.stateText}, so there is nothing agreed to import yet.`;
         continue;
       }
+      // Lines Odoo changed after they were recorded: followed now, each on
+      // the day it was recorded (lib/odoo-changes.js).
+      const changedLines = order.lines.filter((l) => l.status === 'changed');
+      if (changedLines.length) {
+        // eslint-disable-next-line no-await-in-loop
+        const current = await currentOf(ctx.db, changedLines.map((l) => l.lineId));
+        for (const line of changedLines) {
+          // eslint-disable-next-line no-await-in-loop
+          const change = await applyOdooChange(ctx.db, {
+            lineId: line.lineId,
+            cur: current.get(line.lineId),
+            next: { qty: line.convertedQty, unitCost: line.unitCost },
+            who: `${who} (${ctx.session.user.role})`,
+            name: line.ingredient.name,
+            gate,
+          });
+          if (change.outcome === 'same') continue;
+          const entry = {
+            item: line.ingredient.name, unit: line.ingredient.unit, po: order.name, ...change,
+          };
+          result.changed.push(entry);
+          changes.push({ ...entry, name: entry.item });
+        }
+      }
+
       const ready = order.lines.filter((l) => l.status === 'ready');
       if (!ready.length) continue;
 
@@ -494,10 +559,13 @@ export async function importOrders(ctx) {
       }
     }
 
+    if (changes.length) await later(ctx, announceChanges(ctx.db, ctx.env, { changes, who }));
+
     return json({
       ok: true,
       orders: results,
       unknown,
+      changed: changes.length,
       recorded: results.reduce((n, r) => n + r.recorded, 0),
       held: results.reduce((n, r) => n + r.held, 0),
       total,
