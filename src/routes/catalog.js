@@ -8,6 +8,7 @@ import { loadDataset } from '../lib/analytics.js';
 import { announce, readSettings } from '../lib/notify.js';
 import { deliveryPlacer } from '../lib/store.js';
 import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
+import { autoCloseMonths } from '../lib/autoclose.js';
 
 /** Carry on after the response in the Worker; simply wait anywhere else. */
 async function later(ctx, task) {
@@ -24,6 +25,10 @@ const PRIVATE_SETTINGS = new Set(['pin_pepper']);
 /** Catalogue + settings in one call — the app's cold-start payload. */
 export async function bootstrap(ctx) {
   const { db } = ctx;
+  // Close any month that is due (lib/autoclose.js). The Worker's daily
+  // schedule does this too; opening the app catches a run that was missed.
+  // After the response in the Worker, so nobody waits on it.
+  if (ctx.executionContext?.waitUntil) ctx.executionContext.waitUntil(autoCloseMonths(db).catch(() => {}));
   const [categories, ingredients, settings, suppliers] = await Promise.all([
     db.prepare('SELECT * FROM categories ORDER BY sort_order, name').all(),
     db.prepare(
@@ -728,6 +733,8 @@ const ALLOWED_SETTINGS = new Set([
   'store_approval',
   // Whether a delivery at a new price waits for an administrator.
   'price_approval',
+  // The day of the following month a month closes by itself; 0 is never.
+  'auto_close_day',
 ]);
 
 const SETTING_RULES = {
@@ -743,6 +750,11 @@ const SETTING_RULES = {
   restrict_cooks_to_everyday: (value) => (bool(value, false) ? '1' : '0'),
   store_approval: (value) => (bool(value, true) ? '1' : '0'),
   price_approval: (value) => (bool(value, true) ? '1' : '0'),
+  auto_close_day: (value) => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 0 || n > 28) throw badRequest('Choose a day from 1 to 28, or never');
+    return String(n);
+  },
   supplier_mode: (value) => {
     const mode = String(value);
     if (!['suggest', 'select', 'free', 'off'].includes(mode)) throw badRequest('Unknown supplier setting');

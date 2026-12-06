@@ -153,7 +153,7 @@ unresolved rather than quietly clearing itself.
 | Feature | What it does |
 |---|---|
 | **People** | Individual accounts with their own list of sections they can open, enforced on the server rather than just hidden in the menu. Administrators sign in with an email address and password; cooks and managers use a PIN. |
-| **Closed periods** | Lock a date range once it has been reported on. Nothing inside it can be added, changed or deleted — by anyone, including an administrator, until it is reopened. |
+| **Closed periods** | Lock a date range once it has been reported on. Nothing inside it can be added, changed or deleted — by anyone, including an administrator, until it is reopened. Each month also closes by itself on the 7th of the month after (October on 7 November); the first six days are the time to finish it. The day can be changed, or switched off, under **Users & data → Closed periods**. Administrators are told when a month closes, with anything from it still waiting (prices, corrections, counts). A month reopened with **Reopen** is not closed again by itself. Odoo changes to a line in a closed month are not applied; administrators are told instead. |
 | **Bulk entry** | Download a spreadsheet template, fill in a backlog, upload it. Always previews before it writes. |
 | **Daily email** | A summary of each submitted day, with the analysis, to whichever addresses you choose. |
 | **Erase data** | Clear a trial run before going live, with a typed confirmation. Keeps people, settings and the ingredient list. |
@@ -512,10 +512,10 @@ If the custom domain is not ready yet, comment out the `[[routes]]` block in
 `wrangler.toml` for this first deploy — Cloudflare rejects a route for a
 hostname it cannot resolve yet. You will get a `*.workers.dev` URL to test on.
 
-There is no Cron Trigger. The hourly tick existed for the maintenance store —
-opening scheduled counts and chasing tools that had not come back — and went
-with it. Nothing in the breakfast unit happens on a clock rather than when
-somebody presses a button.
+There is one Cron Trigger, once a day just after midnight UTC
+(`[triggers]` in `wrangler.toml`). It closes any month that is due: by default
+each month closes on the 7th of the month after (see **Closed periods** below).
+Opening the app does the same check, so a missed run catches up.
 
 ### 6. Point the domain at it
 
