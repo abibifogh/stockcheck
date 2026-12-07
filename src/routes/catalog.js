@@ -9,6 +9,7 @@ import { announce, readSettings } from '../lib/notify.js';
 import { deliveryPlacer } from '../lib/store.js';
 import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
 import { autoCloseMonths } from '../lib/autoclose.js';
+import { mayReject, settleReview } from '../lib/reviews.js';
 
 /** Carry on after the response in the Worker; simply wait anywhere else. */
 async function later(ctx, task) {
@@ -683,6 +684,7 @@ export async function pendingStockCounts(ctx) {
 export async function reviewStockCounts(ctx) {
   const body = await readJson(ctx.request);
   const approve = body.approve === true;
+  if (!approve) mayReject(ctx, 'users');
   const note = str(body.note, 'Note', { max: 300, fallback: '' }) || null;
 
   let ids;
@@ -717,6 +719,9 @@ export async function reviewStockCounts(ctx) {
     JSON.stringify({ counts: changed, note }),
   ).run().catch(() => {});
 
+  await later(ctx, settleReview(ctx.db, {
+    kind: 'count', refs: ids, outcome: approve ? 'approved' : 'rejected', who: ctx.session.user.name,
+  }));
   return json({ ok: true, [approve ? 'approved' : 'rejected']: changed });
 }
 

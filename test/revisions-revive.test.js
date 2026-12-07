@@ -100,7 +100,7 @@ function context(db, { body = {}, status = 'rejected' } = {}) {
     db,
     env: {},
     url: new URL(`https://example.com/api/revisions?status=${status}`),
-    session: { user: { name: 'Ama', role: 'admin' } },
+    session: { user: { name: 'Ama', role: 'admin' }, permissions: ['approvals', 'users'] },
     request: new Request('https://example.com/api/revisions/7', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

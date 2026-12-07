@@ -9,6 +9,7 @@ import {
 } from '../lib/store.js';
 import { addDays, isDay, todayIn } from '../util/dates.js';
 import { loadDataset } from '../lib/analytics.js';
+import { settleReview } from '../lib/reviews.js';
 
 /**
  * The storeroom: departments ask, the storekeeper issues, the department
@@ -542,6 +543,7 @@ export async function declineRequest(ctx, id) {
         userIds: request.requestedById ? [request.requestedById] : [], title, body: note, url: '#/ask', tag: `store-${request.id}`,
       }),
     ]));
+    await later(ctx, settleReview(ctx.db, { kind: 'store', refs: [request.id], outcome: 'declined', who: ctx.session.user.name }));
     return json({ request });
   });
 }
@@ -820,6 +822,7 @@ export async function approveRequest(ctx, id) {
         tag: `store-${request.id}`,
       }),
     ]));
+    await later(ctx, settleReview(ctx.db, { kind: 'store', refs: [request.id], outcome: 'approved', who: ctx.session.user.name }));
     return json({ request });
   });
 }

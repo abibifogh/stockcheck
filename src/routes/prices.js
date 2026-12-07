@@ -3,6 +3,7 @@ import {
 } from '../lib/http.js';
 import { assertDayWritable } from '../lib/locks.js';
 import { describeChange, settleHold } from '../lib/prices.js';
+import { mayReject, settleReview } from '../lib/reviews.js';
 
 /**
  * Price changes waiting for an administrator (see lib/prices.js).
@@ -91,6 +92,7 @@ export async function decideHolds(ctx) {
     if (ids.length > 200) throw badRequest('Decide at most 200 at a time.');
     const decision = body.decision === 'approve' ? 'approved' : body.decision === 'reject' ? 'rejected' : null;
     if (!decision) throw badRequest('Say whether the new price is approved or rejected.');
+    if (decision === 'rejected') mayReject(ctx, 'users');
     const note = str(body.note, 'Note', { max: 300 });
     const who = ctx.session.user.name;
 
@@ -138,6 +140,7 @@ export async function decideHolds(ctx) {
       done.push({ id, name: row.item_name, unitCost, purchaseId: purchase.id });
     }
 
+    await settleReview(ctx.db, { kind: 'price', refs: done.map((d) => d.id), outcome: decision, who });
     if (!done.length && ids.length === 1) throw new HttpError(409, `${skipped[0].name ?? 'That price'}: ${skipped[0].why}.`);
     return json({ decision, done, skipped });
   });
