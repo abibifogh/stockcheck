@@ -18,6 +18,9 @@ export const PERMISSIONS = [
   // Approving sits between asking and issuing: a manager says yes before the
   // storeroom hands anything over (when Setup has approvals switched on).
   { key: 'store_approve', label: 'Approve storeroom requests', detail: 'Approve or decline what departments ask the storeroom for, before it is issued' },
+  // Looks over what is waiting and what was reported, in one place. Approves,
+  // or flags it to an administrator with a note; never rejects or edits.
+  { key: 'review', label: 'Review and approve', detail: 'See everything waiting for a decision and every daily report in one place; approve, mark as reviewed, or flag to an administrator with a note' },
   { key: 'setup', label: 'Setup', detail: 'Ingredients, categories and property settings' },
   { key: 'users', label: 'Users & data', detail: 'Manage people, notifications, locks and erase data' },
 
@@ -49,6 +52,12 @@ export const ROLES = [
     // Including the bakery form: a manager covering for the baker on a quiet
     // Sunday should not need their own access changed to record a bake.
     defaults: ['entry', 'reports', 'stock', 'purchases', 'approvals', 'bakery', 'store_request', 'store_approve'],
+  },
+  {
+    key: 'reviewer',
+    label: 'Reviewer',
+    detail: 'Looks over everything waiting for approval and every daily report from the kitchen and bakery. Approves, or flags to an administrator with a note. Sees the reports, changes no figures.',
+    defaults: ['review', 'reports'],
   },
   {
     key: 'storekeeper',

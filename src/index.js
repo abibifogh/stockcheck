@@ -16,6 +16,7 @@ import * as odoo from './routes/odoo.js';
 import * as odooStock from './routes/odoo-stock.js';
 import * as store from './routes/store.js';
 import * as prices from './routes/prices.js';
+import * as review from './routes/review.js';
 import { autoCloseMonths } from './lib/autoclose.js';
 import * as insights from './routes/insights.js';
 import * as admin from './routes/admin.js';
@@ -48,9 +49,10 @@ const ROUTES = [
   ['PUT', '/api/days/:day', 'entry', saveDay],
   ['DELETE', '/api/days/:day', 'users', deleteDay],
 
-  ['GET', '/api/revisions', 'approvals', revisions.listRevisions],
+  ['GET', '/api/revisions', ['approvals', 'review'], revisions.listRevisions],
   ['GET', '/api/revisions/pending-count', null, revisions.pendingCount],
-  ['POST', '/api/revisions/:id/review', 'approvals', revisions.reviewRevision],
+  // A reviewer approves; only `approvals` rejects (checked in the handler).
+  ['POST', '/api/revisions/:id/review', ['approvals', 'review'], revisions.reviewRevision],
 
   ['GET', '/api/import/template', 'entry', importing.importTemplate],
   ['POST', '/api/import/days', 'users', importing.importDays],
@@ -85,10 +87,10 @@ const ROUTES = [
 
   ['GET', '/api/insights/stock', 'stock', insights.stock],
   ['POST', '/api/stock-counts', 'stock', catalog.createStockCount],
-  ['GET', '/api/stock-counts/pending', 'stock', catalog.pendingStockCounts],
+  ['GET', '/api/stock-counts/pending', ['stock', 'review'], catalog.pendingStockCounts],
   // Accepting a count rewrites the shelf, so it is an administrator's call —
   // never the same person who did the counting.
-  ['POST', '/api/stock-counts/review', 'users', catalog.reviewStockCounts],
+  ['POST', '/api/stock-counts/review', ['users', 'review'], catalog.reviewStockCounts],
 
   ['GET', '/api/purchases', 'purchases', catalog.listPurchases],
   ['GET', '/api/purchases/last-costs', 'purchases', catalog.getLastCosts],
@@ -99,13 +101,13 @@ const ROUTES = [
   // The storeroom. Asking and confirming is the departments'; issuing is the
   // storekeeper's; the report is for whoever reads the money.
   ['GET', '/api/store/catalog', ['store_request', 'store_issue'], store.catalog],
-  ['GET', '/api/store/requests', ['store_request', 'store_issue', 'store_approve', 'reports'], store.listRequests],
+  ['GET', '/api/store/requests', ['store_request', 'store_issue', 'store_approve', 'reports', 'review'], store.listRequests],
   ['POST', '/api/store/requests', 'store_request', store.createRequest],
   ['GET', '/api/store/requests/:id', ['store_request', 'store_issue', 'store_approve', 'reports'], store.getRequest],
   ['POST', '/api/store/requests/:id/cancel', ['store_request', 'store_issue'], store.cancelRequest],
   ['POST', '/api/store/requests/:id/issue', 'store_issue', store.issueRequest],
   ['POST', '/api/store/requests/:id/decline', ['store_issue', 'store_approve'], store.declineRequest],
-  ['POST', '/api/store/requests/:id/approve', 'store_approve', store.approveRequest],
+  ['POST', '/api/store/requests/:id/approve', ['store_approve', 'review'], store.approveRequest],
   ['POST', '/api/store/requests/:id/receive', 'store_request', store.receiveRequest],
   ['GET', '/api/store/stock', ['store_issue', 'reports', 'setup'], store.stock],
   // Writing stock off, or resetting it to zero, is an administrator's decision
@@ -116,8 +118,16 @@ const ROUTES = [
 
   // A new price waits for an administrator. Whoever records deliveries can see
   // what is waiting; only an administrator decides.
-  ['GET', '/api/price-holds', ['purchases', 'users'], prices.listHolds],
-  ['POST', '/api/price-holds/decide', 'users', prices.decideHolds],
+  ['GET', '/api/price-holds', ['purchases', 'users', 'review'], prices.listHolds],
+  ['POST', '/api/price-holds/decide', ['users', 'review'], prices.decideHolds],
+
+  // The reviewer's one place: everything waiting, every daily report, and
+  // what was flagged to an administrator (routes/review.js).
+  ['GET', '/api/review', ['review', 'users'], review.feed],
+  ['POST', '/api/review/mark', ['review', 'users'], review.mark],
+  ['POST', '/api/review/flag', ['review', 'users'], review.flag],
+  ['POST', '/api/review/reply', ['review', 'users'], review.reply],
+  ['POST', '/api/review/resolve', 'users', review.resolve],
 
   // Purchases read out of Odoo by PO number. Reading Odoo and recording what it
   // says is the same job as typing in a delivery, so it is the same permission.

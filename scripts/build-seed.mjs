@@ -185,6 +185,8 @@ const OTHER_STORES = new Set([
   '0027_store_scraps.sql',
   // Held price changes and the storeroom's issued batches; neither exists there.
   '0028_price_approval.sql',
+  // The reviewer's page: flags and notes on the breakfast unit's items.
+  '0029_reviews.sql',
 ]);
 
 // The whole database a housekeeping-only site needs.

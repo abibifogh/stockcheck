@@ -11,6 +11,7 @@ import { renderPurchases } from './views/purchases.js';
 import { renderSetup } from './views/setup.js';
 import { renderAdmin } from './views/admin.js';
 import { renderApprovals } from './views/approvals.js';
+import { renderReview } from './views/review.js';
 import { openAccountDialog } from './views/account.js';
 import { renderGuide } from './views/guide.js';
 import { renderCompare } from './views/compare.js';
@@ -46,6 +47,7 @@ const ROUTES = [
   { path: 'weekly', label: 'Week', permission: 'reports', render: renderWeekly, group: 'Breakfast', site: 'full' },
   { path: 'monthly', label: 'Month', permission: 'reports', render: renderMonthly, group: 'Breakfast', site: 'full' },
   { path: 'compare', label: 'Compare', permission: 'reports', render: renderCompare, group: 'Breakfast', site: 'full' },
+  { path: 'review', label: 'Review', permission: ['review', 'users'], render: renderReview, group: 'Breakfast', site: 'full' },
   { path: 'approvals', label: 'Approvals', permission: ['approvals', 'store_approve', 'users'], render: renderApprovals, group: 'Breakfast', site: 'full' },
   { path: 'stock', label: 'Stock', permission: 'stock', render: renderStock, group: 'Breakfast', site: 'full' },
   { path: 'purchases', label: 'Purchases', permission: 'purchases', render: renderPurchases, group: 'Breakfast', site: 'full' },
@@ -125,7 +127,7 @@ function defaultRoute() {
   const preferred = BRAND.app === 'housekeeping'
     ? ['hk-overview', 'hk-check', 'hk-roster', 'hk-setup', 'overview', 'entry',
       'stock', 'purchases', 'setup', 'admin', 'guide']
-    : ['overview', 'entry', 'production', 'store', 'ask',
+    : [...(can('review') && !can('users') ? ['review'] : []), 'overview', 'entry', 'production', 'store', 'ask',
       'stock', 'purchases', 'setup', 'admin', 'guide'];
 
   // The fallback matters as much as the list. Naming a specific route here
@@ -265,6 +267,7 @@ const ICONS = {
   cart: svg('<path d="M3 4h2l2.4 11h11.2L21 7H6.2"/><circle cx="9" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>'),
   bakery: svg('<path d="M4 13a8 5 0 0 1 16 0v5H4z"/><path d="M9 10v3M12 9v4M15 10v3"/>'),
   bedcheck: svg('<path d="M3 18V7M3 13h18v5"/><path d="m14 7 2 2 4-4"/>'),
+  review: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   more: svg('<path d="M5 12h.01M12 12h.01M19 12h.01"/>'),
   theme: svg('<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/>', 18),
   signout: svg('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>', 18),
@@ -279,6 +282,9 @@ const ICONS = {
  * them.
  */
 const TABS = [
+  // The reviewer's home. Administrators reach it from the menu instead, so
+  // their bar stays as it was.
+  { path: 'review', label: 'Review', icon: 'review', only: () => can('review') && !can('users') },
   { path: 'entry', label: 'Today', icon: 'today' },
   { path: 'hk-check', label: 'Bed check', icon: 'bedcheck' },
   { path: 'store', label: 'Storeroom', icon: 'store' },
@@ -298,6 +304,7 @@ function bottomTabs() {
     if (picked.length === 3) break;
     const route = ROUTES.find((r) => r.path === tab.path);
     if (!route || !allowed(route)) continue;
+    if (tab.only && !tab.only()) continue;
     // One storeroom tab: the storekeeper's, if they have it.
     if (tab.icon === 'store' && picked.some((t) => t.icon === 'store')) continue;
     picked.push(tab);

@@ -1853,3 +1853,26 @@ td.pick-cell input, th.pick-cell input { width: 18px; height: 18px; accent-color
 @media (min-width: 901px) { .bulk-bar { left: calc(208px + 1.5rem); } }
 /* Room below the list so the bar never hides its last rows. */
 .has-bulk { padding-bottom: 5rem; }
+
+/* Review: one place for everything waiting and every daily report. */
+.review-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin: 0 0 1rem; }
+.review-tile { background: var(--surface); border-radius: var(--radius); padding: .8rem .9rem; display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.review-tile b { font-family: 'Bricolage Grotesque', var(--font, inherit); font-size: 1.6rem; font-weight: 800; line-height: 1.1; overflow-wrap: anywhere; }
+.review-tile span { font-size: .8rem; color: var(--text-dim); font-weight: 600; }
+.review-tile.warn b { color: var(--warn); }
+.review-list { display: grid; gap: .75rem; }
+.review-card { margin: 0; display: flex; flex-direction: column; gap: .6rem; }
+.review-top { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.review-when { margin-left: auto; font-size: .8rem; }
+.review-body { display: flex; flex-direction: column; gap: .3rem; }
+.review-body .muted { font-size: .86rem; }
+.review-line { display: flex; justify-content: space-between; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
+.review-thread { display: flex; flex-direction: column; gap: .4rem; }
+.review-note { background: var(--surface-2, rgba(127,127,127,.08)); border-radius: 14px; padding: .55rem .75rem; }
+.review-note.admin { background: var(--good-soft); }
+.review-note small { display: block; font-weight: 700; color: var(--text-dim); margin-bottom: .15rem; }
+.review-actions button { flex: 1 1 8rem; }
+.review-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.review-chips .chip { border-radius: 999px; padding: .35rem .8rem; font-size: .85rem; }
+.review-chips .chip.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+.review-noticed { background: var(--warn-soft); border-radius: 14px; padding: .7rem .85rem; display: flex; flex-direction: column; gap: .35rem; margin-bottom: .8rem; font-size: .92rem; }

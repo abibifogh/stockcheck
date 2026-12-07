@@ -1,6 +1,7 @@
 import { badRequest, bool, json, notFound, readJson, str } from '../lib/http.js';
 import { assertDayWritable } from '../lib/locks.js';
 import { lastUnitCosts } from './catalog.js';
+import { mayReject, settleReview } from '../lib/reviews.js';
 
 /**
  * Approving changes to a day that was already submitted.
@@ -225,6 +226,7 @@ async function reviveContext(db, rows) {
 export async function reviewRevision(ctx, id) {
   const body = await readJson(ctx.request);
   const approve = bool(body.approve, false);
+  if (!approve) mayReject(ctx, 'approvals');
   const note = str(body.note, 'Note', { max: 500 });
 
   const revision = await ctx.db.prepare('SELECT * FROM day_revisions WHERE id = ?').bind(id).first();
@@ -259,6 +261,7 @@ export async function reviewRevision(ctx, id) {
       ctx.db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)')
         .bind(reviewer, 'revision.reject', revision.day, JSON.stringify({ id, note })),
     ]);
+    await settleReview(ctx.db, { kind: 'correction', refs: [id], outcome: 'rejected', who: ctx.session.user.name });
     return json({ ok: true, status: 'rejected', day: revision.day });
   }
 
@@ -314,6 +317,7 @@ export async function reviewRevision(ctx, id) {
   );
 
   await ctx.db.batch(statements);
+  await settleReview(ctx.db, { kind: 'correction', refs: [id], outcome: 'approved', who: ctx.session.user.name });
 
   return json({ ok: true, status: 'approved', day: revision.day });
 }

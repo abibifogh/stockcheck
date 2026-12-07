@@ -108,6 +108,11 @@ export const api = {
   resetStock: (body) => request('/api/stock/reset', { method: 'POST', body }),
   priceHolds: () => request('/api/price-holds'),
   decidePrices: (body) => request('/api/price-holds/decide', { method: 'POST', body }),
+  review: () => request('/api/review'),
+  reviewMark: (body) => request('/api/review/mark', { method: 'POST', body }),
+  reviewFlag: (body) => request('/api/review/flag', { method: 'POST', body }),
+  reviewReply: (body) => request('/api/review/reply', { method: 'POST', body }),
+  reviewResolve: (body) => request('/api/review/resolve', { method: 'POST', body }),
   storeReport: (from, to) => request(`/api/store/report?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}`),
 
   odooStatus: () => request('/api/odoo/status'),
