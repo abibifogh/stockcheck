@@ -869,3 +869,16 @@ without a database, which is what `test/analytics.test.js` does.
   moving. Reopening is possible, and is itself recorded.
 - **Imports always preview.** A bulk import shows exactly which days it will
   create, replace or skip before it writes anything.
+
+## What the browser is told
+
+Every page and every answer says how far a browser may trust it: https only;
+no showing inside another site's page; a file is never guessed to be another
+kind of file; and on the page a Content-Security-Policy under which scripts
+come from this site's own files and nowhere else. The rules are in
+`src/lib/security-headers.js`, where each is explained, and in
+`public/_headers` for the page and its files, which are served without the
+Worker; `test/security-headers.test.js` keeps the two the same. The few lines
+of script written into `index.html` are let through by their fingerprint, so
+changing them means putting the new fingerprint in both places (the test says
+so). Both sites, breakfast and housekeeping, get the same.
