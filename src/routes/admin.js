@@ -9,6 +9,7 @@ import { siteOf } from '../lib/site.js';
 import { listNotices, markSeen } from '../lib/notices.js';
 import { isEmail, notifyDaySubmitted, notifyRoundSubmitted, parseRecipients } from '../lib/email.js';
 import { isDay } from '../util/dates.js';
+import { closedThrough, firstRecordedDay, uncoveredRanges } from '../lib/locks.js';
 
 const PIN_RE = /^\d{4,10}$/;
 const MIN_PASSWORD = 10;
@@ -640,11 +641,43 @@ function audit(ctx, action, entity, detail) {
 
 export async function listLocks(ctx) {
   const rows = await ctx.db.prepare('SELECT * FROM period_locks ORDER BY from_day DESC').all();
-  return json({ locks: rows.results ?? [] });
+  const locks = rows.results ?? [];
+  const first = await firstRecordedDay(ctx.db);
+  // From the first day anything was recorded, or the first day closed if that
+  // is earlier: the stretch an administrator would call "everything".
+  const start = [first, ...locks.map((l) => l.from_day)].filter(Boolean).sort()[0] ?? null;
+  return json({ locks, firstDay: first, closedThrough: closedThrough(locks, start) });
+}
+
+/**
+ * Close everything up to and including a day.
+ *
+ * Body: { through, reason }. Every day from the first one anything was
+ * recorded on, up to `through`, that no lock covers yet is locked. Days
+ * already closed are left as they are, so closing "up to 30 November" after
+ * October was closed adds November and nothing else. (The older { from, to }
+ * form still closes exactly that range.)
+ */
+async function closeThrough(ctx, body) {
+  const through = str(body.through, 'Close up to', { required: true, max: 10 });
+  if (!isDay(through)) throw badRequest('Choose the last day to close.');
+  const reason = str(body.reason, 'Reason', { max: 200 });
+  const locks = (await ctx.db.prepare('SELECT from_day, to_day FROM period_locks').all()).results ?? [];
+  const start = [await firstRecordedDay(ctx.db), ...locks.map((l) => l.from_day)].filter(Boolean).sort()[0] ?? through;
+  const gaps = start > through ? [] : uncoveredRanges(locks, start, through);
+  if (!gaps.length) throw badRequest(`Everything up to ${through} is already closed.`);
+
+  const who = actorName(ctx);
+  await ctx.db.batch(gaps.map(([from, to]) => ctx.db.prepare(
+    'INSERT INTO period_locks (from_day, to_day, reason, created_by) VALUES (?, ?, ?, ?)',
+  ).bind(from, to, reason, who)));
+  await audit(ctx, 'period.lock', `..${through}`, { reason, ranges: gaps });
+  return json({ through, closed: gaps.map(([from, to]) => ({ from, to })) }, { status: 201 });
 }
 
 export async function createLock(ctx) {
   const body = await readJson(ctx.request);
+  if (body.through != null) return closeThrough(ctx, body);
   const from = str(body.from, 'Start date', { required: true, max: 10 });
   const to = str(body.to, 'End date', { required: true, max: 10 });
   if (!isDay(from) || !isDay(to)) throw badRequest('Invalid dates');

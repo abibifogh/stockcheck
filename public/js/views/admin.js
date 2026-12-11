@@ -44,7 +44,7 @@ export async function renderAdmin() {
       full ? {
         id: 'days',
         label: 'Recorded days',
-        render: () => h('div', submissionsCard(days.days || [], reload), locksCard(locks.locks || [], reload)),
+        render: () => h('div', submissionsCard(days.days || [], reload), locksCard(locks.locks || [], reload, locks.closedThrough ?? null)),
       } : null,
       full ? { id: 'import', label: 'Import', render: () => importCard(reload) } : null,
       {
@@ -67,17 +67,35 @@ export async function renderAdmin() {
 // Closed periods
 // ---------------------------------------------------------------------------
 
-function locksCard(locks, reload) {
-  const from = h('input', { type: 'date' });
-  const to = h('input', { type: 'date' });
-  const reason = h('input', { type: 'text', placeholder: 'e.g. July reported to the owner' });
+function locksCard(locks, reload, closedUpTo = null) {
+  // One date: everything up to and including it is closed. Days already
+  // closed stay as they are; only the ones still open are added.
+  const through = h('input', { type: 'date' });
+  const reason = h('input', { type: 'text', placeholder: 'e.g. November reported to the owner' });
+
+  // The end of each month, latest first, as quick picks.
+  const monthEnds = [];
+  for (let i = 1; i <= 3; i += 1) {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - i + 1);
+    d.setDate(0);
+    monthEnds.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  }
+  const quick = h('div.btn-row', { style: { flexWrap: 'wrap', gap: '.4rem', margin: '.2rem 0 .6rem' } },
+    monthEnds.map((day) => h('button.btn-sm', {
+      type: 'button',
+      onclick: () => { through.value = day; },
+    }, `Up to end of ${new Date(`${day}T12:00:00`).toLocaleString(undefined, { month: 'long', year: 'numeric' })}`)));
 
   const add = async (event) => {
-    if (!from.value || !to.value) { toast('Choose both dates', 'bad'); return; }
+    if (!through.value) { toast('Choose the last day to close', 'bad'); return; }
+    if (!confirm(`Close everything up to and including ${fmtDay(through.value, { withYear: true })}? `
+      + 'Nothing dated on or before it can then be added, changed or deleted until it is reopened.')) return;
     event.target.disabled = true;
     try {
-      await api.createLock({ from: from.value, to: to.value, reason: reason.value.trim() || null });
-      toast('Period closed', 'good');
+      const result = await api.createLock({ through: through.value, reason: reason.value.trim() || null });
+      toast(`Closed up to ${fmtDay(result.through, { withYear: true })}`, 'good');
       reload();
     } catch (err) {
       toast(err.message, 'bad');
@@ -135,16 +153,21 @@ function locksCard(locks, reload) {
     ], locks, { empty: 'No closed periods. Every recorded day can still be edited.' }),
 
     h('div', { style: { marginTop: '.9rem' } },
-      h('h3', { style: { marginBottom: '.5rem' } }, 'Close a period'),
+      h('h3', { style: { marginBottom: '.5rem' } }, 'Close up to a date'),
+      h('p.muted', { style: { margin: '0 0 .4rem' } }, closedUpTo
+        ? `Everything up to ${fmtDay(closedUpTo, { withYear: true })} is closed.`
+        : 'Nothing is closed from the first recorded day yet.'),
+      quick,
       h('div.field-row',
-        h('label.field', h('span', 'From'), from),
-        h('label.field', h('span', 'To'), to),
+        h('label.field', h('span', 'Close everything up to and including'), through),
         h('label.field', h('span', 'Reason (optional)'), reason),
       ),
-      h('button.btn-primary', { onclick: add }, 'Close this period'),
+      h('button.btn-primary', { onclick: add }, 'Close up to this date'),
     ),
     more('About closing a period', h('p', 'Close a month once you have reported on it. After that its figures cannot move — not by a '
       + 'cook correcting a sheet, not by an import, not by a deletion. Reopening is recorded in the log.'),
+      h('p', 'Closing up to a date closes every day before it that is still open, from the first day anything was '
+        + 'recorded. Days already closed stay as they are.'),
       h('p', 'A month closed automatically can be reopened the same way, with Reopen. It is not closed again by '
         + 'itself; close it here when you are done.')),
   );
