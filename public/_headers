@@ -1,0 +1,11 @@
+# Sent with the page and every file, which are served straight from here
+# without the Worker. What the Worker answers itself (/api/*) carries the same,
+# from src/lib/security-headers.js, where each line is explained;
+# test/security-headers.test.js keeps the two in step.
+/*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=(), payment=(), usb=()
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-AsTsYeOhWDxt2jYT4sPAd5eiOtOjIUwI9LEA8KnqykU='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'

@@ -25,6 +25,7 @@ import * as bakery from './routes/bakery.js';
 import * as hk from './routes/housekeeping.js';
 import * as link from './routes/link.js';
 import { handleSsoArrival } from './lib/sso-consumer.js';
+import { asPage, secure } from './lib/security-headers.js';
 import { PIN_TAKEN } from './routes/admin.js';
 
 /**
@@ -230,7 +231,7 @@ function match(pattern, pathname) {
   return params;
 }
 
-export default {
+const worker = {
   /**
    * Once a day (wrangler.toml → triggers): close any month that is due.
    * See lib/autoclose.js.
@@ -241,7 +242,12 @@ export default {
     }));
   },
 
+  /** Every answer leaves with the headers that say how far a browser may trust it (lib/security-headers.js). */
   async fetch(request, env, executionContext) {
+    return secure(await worker.answer(request, env, executionContext));
+  },
+
+  async answer(request, env, executionContext) {
     const url = new URL(request.url);
 
     // Arriving from the group hub already signed in. Handled before the asset
@@ -252,7 +258,7 @@ export default {
     }
 
     if (!url.pathname.startsWith('/api/')) {
-      return env.ASSETS.fetch(request);
+      return asPage(await env.ASSETS.fetch(request));
     }
 
     try {
@@ -289,6 +295,8 @@ export default {
     }
   },
 };
+
+export default worker;
 
 async function route(request, env, url, executionContext) {
   if (!env.SESSION_SECRET) {
