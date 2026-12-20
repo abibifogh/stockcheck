@@ -65,8 +65,9 @@ export function renderLogin(onSuccess) {
   };
   window.addEventListener('keydown', onKeydown);
 
-  // Administrators sign in with an email address and password instead; the
-  // keypad stays the default because far more people use it, far more often.
+  // Administrators can also sign in with an email address and password (and
+  // with a PIN, if they were given one); the keypad stays the default because
+  // far more people use it, far more often.
   const email = h('input', { type: 'email', placeholder: 'you@niceoperation.com', autocomplete: 'username' });
   const password = h('input', { type: 'password', placeholder: 'Your password', autocomplete: 'current-password' });
 
@@ -97,8 +98,8 @@ export function renderLogin(onSuccess) {
   const pinPane = h('div', display, error, keypad,
     h('p.muted', { style: { fontSize: '.75rem', marginTop: '1rem' } },
       BRAND.app === 'housekeeping'
-        ? 'Housekeepers and managers sign in with their own PIN.'
-        : 'Cooks and managers sign in with their own PIN.'));
+        ? 'Sign in with your own PIN. Administrators can also use email & password.'
+        : 'Sign in with your own PIN. Administrators can also use email & password.'));
 
   const passwordPane = h('div.hidden',
     h('label.field', { style: { textAlign: 'left' } }, h('span', 'Email address'), email),

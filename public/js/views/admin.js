@@ -44,7 +44,7 @@ export async function renderAdmin() {
       full ? {
         id: 'days',
         label: 'Recorded days',
-        render: () => h('div', submissionsCard(days.days || [], reload), locksCard(locks.locks || [], reload)),
+        render: () => h('div', submissionsCard(days.days || [], reload), locksCard(locks.locks || [], reload, locks.closedThrough ?? null)),
       } : null,
       full ? { id: 'import', label: 'Import', render: () => importCard(reload) } : null,
       {
@@ -67,17 +67,35 @@ export async function renderAdmin() {
 // Closed periods
 // ---------------------------------------------------------------------------
 
-function locksCard(locks, reload) {
-  const from = h('input', { type: 'date' });
-  const to = h('input', { type: 'date' });
-  const reason = h('input', { type: 'text', placeholder: 'e.g. July reported to the owner' });
+function locksCard(locks, reload, closedUpTo = null) {
+  // One date: everything up to and including it is closed. Days already
+  // closed stay as they are; only the ones still open are added.
+  const through = h('input', { type: 'date' });
+  const reason = h('input', { type: 'text', placeholder: 'e.g. November reported to the owner' });
+
+  // The end of each month, latest first, as quick picks.
+  const monthEnds = [];
+  for (let i = 1; i <= 3; i += 1) {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - i + 1);
+    d.setDate(0);
+    monthEnds.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  }
+  const quick = h('div.btn-row', { style: { flexWrap: 'wrap', gap: '.4rem', margin: '.2rem 0 .6rem' } },
+    monthEnds.map((day) => h('button.btn-sm', {
+      type: 'button',
+      onclick: () => { through.value = day; },
+    }, `Up to end of ${new Date(`${day}T12:00:00`).toLocaleString(undefined, { month: 'long', year: 'numeric' })}`)));
 
   const add = async (event) => {
-    if (!from.value || !to.value) { toast('Choose both dates', 'bad'); return; }
+    if (!through.value) { toast('Choose the last day to close', 'bad'); return; }
+    if (!confirm(`Close everything up to and including ${fmtDay(through.value, { withYear: true })}? `
+      + 'Nothing dated on or before it can then be added, changed or deleted until it is reopened.')) return;
     event.target.disabled = true;
     try {
-      await api.createLock({ from: from.value, to: to.value, reason: reason.value.trim() || null });
-      toast('Period closed', 'good');
+      const result = await api.createLock({ through: through.value, reason: reason.value.trim() || null });
+      toast(`Closed up to ${fmtDay(result.through, { withYear: true })}`, 'good');
       reload();
     } catch (err) {
       toast(err.message, 'bad');
@@ -135,16 +153,21 @@ function locksCard(locks, reload) {
     ], locks, { empty: 'No closed periods. Every recorded day can still be edited.' }),
 
     h('div', { style: { marginTop: '.9rem' } },
-      h('h3', { style: { marginBottom: '.5rem' } }, 'Close a period'),
+      h('h3', { style: { marginBottom: '.5rem' } }, 'Close up to a date'),
+      h('p.muted', { style: { margin: '0 0 .4rem' } }, closedUpTo
+        ? `Everything up to ${fmtDay(closedUpTo, { withYear: true })} is closed.`
+        : 'Nothing is closed from the first recorded day yet.'),
+      quick,
       h('div.field-row',
-        h('label.field', h('span', 'From'), from),
-        h('label.field', h('span', 'To'), to),
+        h('label.field', h('span', 'Close everything up to and including'), through),
         h('label.field', h('span', 'Reason (optional)'), reason),
       ),
-      h('button.btn-primary', { onclick: add }, 'Close this period'),
+      h('button.btn-primary', { onclick: add }, 'Close up to this date'),
     ),
     more('About closing a period', h('p', 'Close a month once you have reported on it. After that its figures cannot move — not by a '
       + 'cook correcting a sheet, not by an import, not by a deletion. Reopening is recorded in the log.'),
+      h('p', 'Closing up to a date closes every day before it that is still open, from the first day anything was '
+        + 'recorded. Days already closed stay as they are.'),
       h('p', 'A month closed automatically can be reopened the same way, with Reopen. It is not closed again by '
         + 'itself; close it here when you are done.')),
   );
@@ -417,7 +440,8 @@ function usersCard(data, reload) {
         format: (v, r) => (v === 'password'
           ? h('div',
             h('div', h(`span.pill.${r.needsPasswordReset ? 'bad' : 'info'}`,
-              r.needsPasswordReset ? 'password needs resetting' : 'email & password')),
+              r.needsPasswordReset ? 'password needs resetting' : 'email & password'),
+            r.hasPin ? h('span.pill', { style: { marginLeft: '.3rem' } }, 'PIN') : null),
             h('small.muted', r.email || 'no address set'))
           : h('span.pill', 'PIN')),
       },
@@ -460,7 +484,8 @@ function usersCard(data, reload) {
 
     recoveryBanner,
 
-    more('How signing in works', h('p', 'Administrators sign in with an email address and a password. Cooks and managers use their '
+    more('How signing in works', h('p', 'Administrators sign in with an email address and a password, and can also be given a PIN '
+      + 'of 6 to 10 digits to sign in quickly on the keypad. Cooks and managers use their '
       + 'own PIN, which is faster on a kitchen tablet — and everyone can change their own from '
       + '“My account”. Every day sheet records who entered it. If you ever lock yourself out, the '
       + 'MANAGER_PIN set on the server still works as a way back in; it can be switched off under '
@@ -484,16 +509,28 @@ function userDialog(existing, roles, permissions, onSaved) {
     placeholder: existing?.hasPassword ? 'leave blank to keep the current password' : 'at least 10 characters',
   });
 
-  // Administrators sign in with credentials; everyone else with a PIN. The
-  // form follows the role rather than showing both and hoping.
-  const pinField = h('label.field', h('span', existing ? 'New PIN (optional)' : 'PIN'), pin);
+  // Administrators sign in with an email and password, and may also have a PIN
+  // (6 to 10 digits); everyone else signs in with a PIN.
+  const pinLabel = h('span');
+  const pinField = h('label.field', pinLabel, pin);
+  const clearPin = h('input', { type: 'checkbox', style: { width: 'auto', margin: 0 } });
+  const clearPinField = h('label', {
+    style: { display: 'flex', gap: '.5rem', alignItems: 'center', fontSize: '.88rem', cursor: 'pointer' },
+  }, clearPin, 'Remove their PIN, so they sign in with the password only');
   const emailField = h('label.field', h('span', 'Email address'), email);
   const passwordField = h('label.field',
     h('span', existing?.hasPassword ? 'New password (optional)' : 'Password'), password);
 
   const applyCredentialFields = () => {
     const isAdmin = roleSelect.value === 'admin';
-    pinField.classList.toggle('hidden', isAdmin);
+    const adminPin = isAdmin && existing?.role === 'admin' && existing?.hasPin;
+    pinLabel.textContent = isAdmin
+      ? (adminPin ? 'New PIN (optional)' : 'PIN (optional, to sign in quickly)')
+      : (existing ? 'New PIN (optional)' : 'PIN');
+    pin.placeholder = isAdmin
+      ? (adminPin ? 'leave blank to keep the current PIN' : '6 to 10 digits, or leave blank')
+      : (existing ? 'leave blank to keep the current PIN' : '4 to 10 digits');
+    clearPinField.classList.toggle('hidden', !adminPin);
     emailField.classList.toggle('hidden', !isAdmin);
     passwordField.classList.toggle('hidden', !isAdmin);
   };
@@ -583,6 +620,10 @@ function userDialog(existing, roles, permissions, onSaved) {
         showProblem('A password of only digits is a PIN. Include some words or letters.');
         return;
       }
+      if (pin.value.trim() && !/^\d{6,10}$/.test(pin.value.trim())) {
+        showProblem('An administrator’s PIN must be 6 to 10 digits.');
+        return;
+      }
     } else if (!existing && !pin.value.trim()) {
       showProblem('Give this person a PIN of 4 to 10 digits.');
       return;
@@ -607,6 +648,8 @@ function userDialog(existing, roles, permissions, onSaved) {
       // Stretched here, in the browser: the server has a 10ms CPU budget and
       // the raw password should not travel further than it must.
       if (password.value) Object.assign(body, await prepareNewPassword(password.value));
+      if (pin.value.trim()) body.pin = pin.value.trim();
+      else if (clearPin.checked) body.clearPin = true;
     } else if (pin.value.trim()) {
       body.pin = pin.value.trim();
     }
@@ -639,10 +682,11 @@ function userDialog(existing, roles, permissions, onSaved) {
       h('label.field', h('span', 'Name'), name),
       h('label.field', h('span', 'Role'), roleSelect),
       h('label.field', h('span', 'Status'), active),
-      pinField,
       emailField,
       passwordField,
+      pinField,
     ),
+    clearPinField,
     roleHint,
     h('label.field', h('span', 'Note (optional)'), note),
     h('div', { style: { marginTop: '.4rem' } },

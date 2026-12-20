@@ -1,5 +1,5 @@
 import {
-  clearCookie, createToken, getPepper, getSession, hashPin, isReservedPin,
+  ADMIN_PIN_MARK, clearCookie, createToken, getPepper, getSession, hashPin, isReservedPin,
   saltForEmail, sessionCookie, storedPassword, throttleCheck, throttleFail,
   throttleReset, tokenTtl, userForCredentials, userForPin, verifyPasswordKey,
 } from './lib/auth.js';
@@ -490,6 +490,25 @@ async function changeCredentials(ctx) {
       await new Promise((resolve) => setTimeout(resolve, 400));
       throw badRequest('Your current password is not correct');
     }
+
+    // Setting their own PIN, confirmed with the password: 6 to 10 digits,
+    // stored marked as an administrator's (see ADMIN_PIN_MARK).
+    if (body.newPin != null) {
+      const pin = String(body.newPin);
+      if (!/^\d{6,10}$/.test(pin)) throw badRequest('An administrator’s PIN must be 6 to 10 digits');
+      if (await isReservedPin(pin, ctx.env)) throw badRequest(PIN_TAKEN);
+      const plain = await hashPin(pin, pepper);
+      const taken = await db.prepare('SELECT id FROM users WHERE pin_hash IN (?, ?) AND id != ?')
+        .bind(plain, ADMIN_PIN_MARK + plain, row.id).first();
+      if (taken) throw badRequest(PIN_TAKEN);
+      await db.batch([
+        db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').bind(ADMIN_PIN_MARK + plain, row.id),
+        db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)')
+          .bind(`${session.user.name} (${session.user.role})`, 'account.pin_change', String(row.id), null),
+      ]);
+      return json({ ok: true, changed: 'pin' });
+    }
+
     if (!body.passwordKey || !body.passwordSalt) {
       throw badRequest('The new password did not reach the server correctly. Please try again.');
     }
@@ -523,11 +542,17 @@ async function changeCredentials(ctx) {
   if (!/^\d{4,10}$/.test(next)) throw badRequest('The new PIN must be 4 to 10 digits');
   if (next === current) throw badRequest('The new PIN is the same as the current one');
   if (await isReservedPin(next, ctx.env)) throw badRequest(PIN_TAKEN);
+  // An administrator's PIN is stored marked, so the unique index cannot see a
+  // clash with it.
+  const nextHash = await hashPin(next, pepper);
+  if (await db.prepare('SELECT id FROM users WHERE pin_hash = ? AND id != ?').bind(ADMIN_PIN_MARK + nextHash, row.id).first()) {
+    throw badRequest(PIN_TAKEN);
+  }
 
   try {
     await db.batch([
       db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?')
-        .bind(await hashPin(next, pepper), row.id),
+        .bind(nextHash, row.id),
       db.prepare('INSERT INTO audit_log (actor, action, entity, detail) VALUES (?, ?, ?, ?)')
         .bind(`${session.user.name} (${session.user.role})`, 'account.pin_change', String(row.id), null),
     ]);

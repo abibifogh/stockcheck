@@ -1,6 +1,6 @@
 import { badRequest, bool, json, notFound, readJson, str } from '../lib/http.js';
 import {
-  getPepper, hashPin, isReservedPin, normaliseEmail, storedPassword,
+  ADMIN_PIN_MARK, adminPinHash, getPepper, hashPin, isReservedPin, normaliseEmail, storedPassword,
 } from '../lib/auth.js';
 import {
   PERMISSION_KEYS, effectivePermissions, isRole, permissionsFor, rolesFor,
@@ -9,8 +9,11 @@ import { siteOf } from '../lib/site.js';
 import { listNotices, markSeen } from '../lib/notices.js';
 import { isEmail, notifyDaySubmitted, notifyRoundSubmitted, parseRecipients } from '../lib/email.js';
 import { isDay } from '../util/dates.js';
+import { closedThrough, firstRecordedDay, uncoveredRanges } from '../lib/locks.js';
 
 const PIN_RE = /^\d{4,10}$/;
+// An administrator's PIN reaches everything, so it is longer.
+const ADMIN_PIN_RE = /^\d{6,10}$/;
 const MIN_PASSWORD = 10;
 
 // Deliberately identical for "a colleague has it" and "the server reserves it".
@@ -44,7 +47,12 @@ function readCredentials(body, role, { existing = null } = {}) {
       throw badRequest(`An administrator needs a password of at least ${MIN_PASSWORD} characters`);
     }
 
-    return { isAdmin, email: email || existing?.email, password, pin: null };
+    // A PIN as well, if wanted: optional, and longer than a cook's.
+    const pin = str(body.pin, 'PIN', { max: 10, fallback: '' });
+    if (pin && !ADMIN_PIN_RE.test(pin)) throw badRequest('An administrator’s PIN must be 6 to 10 digits');
+    return {
+      isAdmin, email: email || existing?.email, password, pin: pin || null, clearPin: body.clearPin === true,
+    };
   }
 
   // Everyone else: a PIN, required on creation.
@@ -59,12 +67,26 @@ function readCredentials(body, role, { existing = null } = {}) {
   return { isAdmin, email: email || null, password: body.password ? String(body.password) : null, pin };
 }
 
+/**
+ * A PIN must belong to one person. An administrator's is stored marked, so the
+ * database's own uniqueness cannot see it clash with a cook's: checked here.
+ */
+async function assertPinFree(db, pin, pepper, exceptId) {
+  const plain = await hashPin(pin, pepper);
+  const taken = await db.prepare('SELECT id FROM users WHERE pin_hash IN (?, ?) AND id IS NOT ?')
+    .bind(plain, ADMIN_PIN_MARK + plain, exceptId).first();
+  if (taken) throw badRequest(PIN_TAKEN);
+}
+
 function publicUser(row) {
   return {
     id: row.id,
     name: row.name,
     email: row.email ?? null,
     signsInWith: row.role === 'admin' ? 'password' : 'pin',
+    // Whether an administrator can also sign in with a PIN. Only one set for
+    // them as an administrator counts; an older one is not a way in.
+    hasPin: row.role === 'admin' ? String(row.pin_hash ?? '').startsWith(ADMIN_PIN_MARK) : Boolean(row.pin_hash),
     // Only the current format counts. A password stored under the old
     // server-side scheme can no longer be verified, so the account needs a new
     // one — showing it as "no password" makes the form ask for exactly that.
@@ -104,8 +126,8 @@ async function recoveryStatus(ctx) {
   if (configured) {
     const hash = await hashPin(ctx.env.MANAGER_PIN, await getPepper(ctx.db));
     const clash = await ctx.db.prepare(
-      'SELECT name FROM users WHERE pin_hash = ? AND active = 1',
-    ).bind(hash).first();
+      'SELECT name FROM users WHERE pin_hash IN (?, ?) AND active = 1',
+    ).bind(hash, ADMIN_PIN_MARK + hash).first();
     if (clash) conflictsWith = clash.name;
   }
 
@@ -150,7 +172,8 @@ export async function createUser(ctx) {
   if (creds.pin && await isReservedPin(creds.pin, ctx.env)) throw badRequest(PIN_TAKEN);
 
   const pepper = await getPepper(ctx.db);
-  const pinHash = creds.pin ? await hashPin(creds.pin, pepper) : null;
+  if (creds.pin) await assertPinFree(ctx.db, creds.pin, pepper, null);
+  const pinHash = creds.pin ? await (creds.isAdmin ? adminPinHash : hashPin)(creds.pin, pepper) : null;
   const passwordHash = creds.password ? await storedPassword(creds.password, pepper) : null;
 
   try {
@@ -203,8 +226,16 @@ export async function updateUser(ctx, id) {
   // they have been typing all along stops being a way into the cost reports.
   if (creds.pin && await isReservedPin(creds.pin, ctx.env)) throw badRequest(PIN_TAKEN);
 
-  let pinHash = creds.isAdmin ? null : existing.pin_hash;
-  if (creds.pin) pinHash = await hashPin(creds.pin, await getPepper(ctx.db));
+  // An administrator keeps a PIN set for them as one, unless it is removed;
+  // anybody promoted loses theirs, which was never meant for this account.
+  let pinHash = creds.isAdmin
+    ? (existing.role === 'admin' && String(existing.pin_hash ?? '').startsWith(ADMIN_PIN_MARK) && !creds.clearPin ? existing.pin_hash : null)
+    : existing.pin_hash;
+  if (creds.pin) {
+    const pepper = await getPepper(ctx.db);
+    await assertPinFree(ctx.db, creds.pin, pepper, userId);
+    pinHash = await (creds.isAdmin ? adminPinHash : hashPin)(creds.pin, pepper);
+  }
 
   let passwordHash = existing.password_hash;
   if (creds.password) passwordHash = await storedPassword(creds.password, await getPepper(ctx.db));
@@ -222,6 +253,7 @@ export async function updateUser(ctx, id) {
     await audit(ctx, 'user.update', String(userId), {
       name, role, active,
       pinChanged: Boolean(creds.pin),
+      pinRemoved: Boolean(creds.isAdmin && creds.clearPin && !creds.pin),
       passwordChanged: Boolean(creds.password),
     });
     return json({ user: publicUser(row) });
@@ -640,11 +672,43 @@ function audit(ctx, action, entity, detail) {
 
 export async function listLocks(ctx) {
   const rows = await ctx.db.prepare('SELECT * FROM period_locks ORDER BY from_day DESC').all();
-  return json({ locks: rows.results ?? [] });
+  const locks = rows.results ?? [];
+  const first = await firstRecordedDay(ctx.db);
+  // From the first day anything was recorded, or the first day closed if that
+  // is earlier: the stretch an administrator would call "everything".
+  const start = [first, ...locks.map((l) => l.from_day)].filter(Boolean).sort()[0] ?? null;
+  return json({ locks, firstDay: first, closedThrough: closedThrough(locks, start) });
+}
+
+/**
+ * Close everything up to and including a day.
+ *
+ * Body: { through, reason }. Every day from the first one anything was
+ * recorded on, up to `through`, that no lock covers yet is locked. Days
+ * already closed are left as they are, so closing "up to 30 November" after
+ * October was closed adds November and nothing else. (The older { from, to }
+ * form still closes exactly that range.)
+ */
+async function closeThrough(ctx, body) {
+  const through = str(body.through, 'Close up to', { required: true, max: 10 });
+  if (!isDay(through)) throw badRequest('Choose the last day to close.');
+  const reason = str(body.reason, 'Reason', { max: 200 });
+  const locks = (await ctx.db.prepare('SELECT from_day, to_day FROM period_locks').all()).results ?? [];
+  const start = [await firstRecordedDay(ctx.db), ...locks.map((l) => l.from_day)].filter(Boolean).sort()[0] ?? through;
+  const gaps = start > through ? [] : uncoveredRanges(locks, start, through);
+  if (!gaps.length) throw badRequest(`Everything up to ${through} is already closed.`);
+
+  const who = actorName(ctx);
+  await ctx.db.batch(gaps.map(([from, to]) => ctx.db.prepare(
+    'INSERT INTO period_locks (from_day, to_day, reason, created_by) VALUES (?, ?, ?, ?)',
+  ).bind(from, to, reason, who)));
+  await audit(ctx, 'period.lock', `..${through}`, { reason, ranges: gaps });
+  return json({ through, closed: gaps.map(([from, to]) => ({ from, to })) }, { status: 201 });
 }
 
 export async function createLock(ctx) {
   const body = await readJson(ctx.request);
+  if (body.through != null) return closeThrough(ctx, body);
   const from = str(body.from, 'Start date', { required: true, max: 10 });
   const to = str(body.to, 'End date', { required: true, max: 10 });
   if (!isDay(from) || !isDay(to)) throw badRequest('Invalid dates');

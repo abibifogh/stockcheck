@@ -256,6 +256,20 @@ export async function isReservedPin(pin, env) {
   return false;
 }
 
+/**
+ * An administrator's PIN is stored with this mark in front of its hash.
+ *
+ * Administrators sign in with an email and password, and may also have a PIN
+ * (6 to 10 digits). The mark is what tells a PIN set for an administrator
+ * from one left over from before somebody became one: those were never meant
+ * to reach the cost reports and the user list, and stay refused.
+ */
+export const ADMIN_PIN_MARK = 'admin:';
+
+export async function adminPinHash(pin, pepper) {
+  return ADMIN_PIN_MARK + await hashPin(pin, pepper);
+}
+
 /** Identify the person behind a PIN, or null. */
 export async function userForPin(db, pin, env) {
   if (!pin) return null;
@@ -268,9 +282,16 @@ export async function userForPin(db, pin, env) {
   try {
     const pepper = await getPepper(db);
     const hash = await hashPin(pin, pepper);
-    row = await db.prepare(
-      'SELECT id, name, role, permissions, active FROM users WHERE pin_hash = ?',
-    ).bind(hash).first();
+    const rows = await db.prepare(
+      'SELECT id, name, role, permissions, active, pin_hash FROM users WHERE pin_hash IN (?, ?)',
+    ).bind(hash, ADMIN_PIN_MARK + hash).all();
+    // An administrator's PIN counts only if it was set as one (marked). An
+    // unmarked one is left over from before they were an administrator.
+    const found = (rows.results ?? []).find((r) => r.role !== 'admin' || String(r.pin_hash).startsWith(ADMIN_PIN_MARK));
+    if (found) {
+      const { pin_hash: _ignored, ...user } = found;
+      row = user;
+    }
   } catch (err) {
     if (!isMissingTable(err)) throw err;
     usersTableExists = false;
@@ -278,9 +299,6 @@ export async function userForPin(db, pin, env) {
 
   if (row) {
     if (!row.active) return null;
-    // An administrator's PIN, if one was ever set, is not a way in. The whole
-    // point of giving them a password is that a short code is not enough.
-    if (row.role === 'admin') return null;
     return row;
   }
 
