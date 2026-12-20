@@ -417,7 +417,8 @@ function usersCard(data, reload) {
         format: (v, r) => (v === 'password'
           ? h('div',
             h('div', h(`span.pill.${r.needsPasswordReset ? 'bad' : 'info'}`,
-              r.needsPasswordReset ? 'password needs resetting' : 'email & password')),
+              r.needsPasswordReset ? 'password needs resetting' : 'email & password'),
+            r.hasPin ? h('span.pill', { style: { marginLeft: '.3rem' } }, 'PIN') : null),
             h('small.muted', r.email || 'no address set'))
           : h('span.pill', 'PIN')),
       },
@@ -460,7 +461,8 @@ function usersCard(data, reload) {
 
     recoveryBanner,
 
-    more('How signing in works', h('p', 'Administrators sign in with an email address and a password. Cooks and managers use their '
+    more('How signing in works', h('p', 'Administrators sign in with an email address and a password, and can also be given a PIN '
+      + 'of 6 to 10 digits to sign in quickly on the keypad. Cooks and managers use their '
       + 'own PIN, which is faster on a kitchen tablet — and everyone can change their own from '
       + '“My account”. Every day sheet records who entered it. If you ever lock yourself out, the '
       + 'MANAGER_PIN set on the server still works as a way back in; it can be switched off under '
@@ -484,16 +486,28 @@ function userDialog(existing, roles, permissions, onSaved) {
     placeholder: existing?.hasPassword ? 'leave blank to keep the current password' : 'at least 10 characters',
   });
 
-  // Administrators sign in with credentials; everyone else with a PIN. The
-  // form follows the role rather than showing both and hoping.
-  const pinField = h('label.field', h('span', existing ? 'New PIN (optional)' : 'PIN'), pin);
+  // Administrators sign in with an email and password, and may also have a PIN
+  // (6 to 10 digits); everyone else signs in with a PIN.
+  const pinLabel = h('span');
+  const pinField = h('label.field', pinLabel, pin);
+  const clearPin = h('input', { type: 'checkbox', style: { width: 'auto', margin: 0 } });
+  const clearPinField = h('label', {
+    style: { display: 'flex', gap: '.5rem', alignItems: 'center', fontSize: '.88rem', cursor: 'pointer' },
+  }, clearPin, 'Remove their PIN, so they sign in with the password only');
   const emailField = h('label.field', h('span', 'Email address'), email);
   const passwordField = h('label.field',
     h('span', existing?.hasPassword ? 'New password (optional)' : 'Password'), password);
 
   const applyCredentialFields = () => {
     const isAdmin = roleSelect.value === 'admin';
-    pinField.classList.toggle('hidden', isAdmin);
+    const adminPin = isAdmin && existing?.role === 'admin' && existing?.hasPin;
+    pinLabel.textContent = isAdmin
+      ? (adminPin ? 'New PIN (optional)' : 'PIN (optional, to sign in quickly)')
+      : (existing ? 'New PIN (optional)' : 'PIN');
+    pin.placeholder = isAdmin
+      ? (adminPin ? 'leave blank to keep the current PIN' : '6 to 10 digits, or leave blank')
+      : (existing ? 'leave blank to keep the current PIN' : '4 to 10 digits');
+    clearPinField.classList.toggle('hidden', !adminPin);
     emailField.classList.toggle('hidden', !isAdmin);
     passwordField.classList.toggle('hidden', !isAdmin);
   };
@@ -583,6 +597,10 @@ function userDialog(existing, roles, permissions, onSaved) {
         showProblem('A password of only digits is a PIN. Include some words or letters.');
         return;
       }
+      if (pin.value.trim() && !/^\d{6,10}$/.test(pin.value.trim())) {
+        showProblem('An administrator’s PIN must be 6 to 10 digits.');
+        return;
+      }
     } else if (!existing && !pin.value.trim()) {
       showProblem('Give this person a PIN of 4 to 10 digits.');
       return;
@@ -607,6 +625,8 @@ function userDialog(existing, roles, permissions, onSaved) {
       // Stretched here, in the browser: the server has a 10ms CPU budget and
       // the raw password should not travel further than it must.
       if (password.value) Object.assign(body, await prepareNewPassword(password.value));
+      if (pin.value.trim()) body.pin = pin.value.trim();
+      else if (clearPin.checked) body.clearPin = true;
     } else if (pin.value.trim()) {
       body.pin = pin.value.trim();
     }
@@ -639,10 +659,11 @@ function userDialog(existing, roles, permissions, onSaved) {
       h('label.field', h('span', 'Name'), name),
       h('label.field', h('span', 'Role'), roleSelect),
       h('label.field', h('span', 'Status'), active),
-      pinField,
       emailField,
       passwordField,
+      pinField,
     ),
+    clearPinField,
     roleHint,
     h('label.field', h('span', 'Note (optional)'), note),
     h('div', { style: { marginTop: '.4rem' } },

@@ -13,7 +13,11 @@ import {
  * the same since opening day is known to people who left months ago.
  */
 export function openAccountDialog({ role, name, email: myEmail, isRecovery, canAlert = false }) {
-  const usesPassword = role === 'admin';
+  const isAdmin = role === 'admin';
+  // An administrator changes either their password or their PIN; both are
+  // confirmed with the current password.
+  let mode = isAdmin ? 'password' : 'pin';
+  const usesPassword = isAdmin;
   // Only people something is addressed to are offered alerts: managers, the
   // storeroom, and anyone who asks the storeroom for things.
   const canSeeAlerts = canAlert && pushSupported();
@@ -25,36 +29,54 @@ export function openAccountDialog({ role, name, email: myEmail, isRecovery, canA
     placeholder: usesPassword ? 'Current password' : 'Current PIN',
     autocomplete: 'current-password',
   });
-  const next = h('input', {
-    type: 'password',
-    inputmode: usesPassword ? 'text' : 'numeric',
-    placeholder: usesPassword ? 'New password (10+ characters)' : 'New PIN (4 to 10 digits)',
-    autocomplete: 'new-password',
-  });
-  const confirm = h('input', {
-    type: 'password',
-    inputmode: usesPassword ? 'text' : 'numeric',
-    placeholder: usesPassword ? 'Repeat the new password' : 'Repeat the new PIN',
-    autocomplete: 'new-password',
-  });
+  const next = h('input', { type: 'password', autocomplete: 'new-password' });
+  const confirm = h('input', { type: 'password', autocomplete: 'new-password' });
+  const nextLabel = h('span');
+  const intro = h('p.muted', { style: { fontSize: '.85rem' } });
+  const saveButton = h('button.btn-primary');
+
+  const paintMode = () => {
+    const pinMode = mode === 'pin';
+    const range = isAdmin ? '6 to 10 digits' : '4 to 10 digits';
+    for (const input of [next, confirm]) input.inputMode = pinMode ? 'numeric' : 'text';
+    next.value = '';
+    confirm.value = '';
+    next.placeholder = pinMode ? `New PIN (${range})` : 'New password (10+ characters)';
+    confirm.placeholder = pinMode ? 'Repeat the new PIN' : 'Repeat the new password';
+    nextLabel.textContent = pinMode ? 'New PIN' : 'New password';
+    saveButton.textContent = pinMode ? (isAdmin ? 'Save my PIN' : 'Change PIN') : 'Change password';
+    intro.textContent = pinMode
+      ? (isAdmin
+        ? 'A PIN lets you sign in quickly on the keypad. Your email and password keep working too. Confirm it with your current password.'
+        : 'Pick a PIN only you know. Everyone needs a different one, so the day sheets show who entered them.')
+      : 'Choose something long. It does not need to be complicated — a few unrelated words is stronger than one word with symbols in it.';
+    modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    error.textContent = '';
+  };
+  const modeButtons = isAdmin ? [['password', 'Password'], ['pin', 'PIN']].map(([key, label]) => h('button', {
+    type: 'button', dataset: { mode: key }, onclick: () => { mode = key; paintMode(); },
+  }, label)) : [];
 
   const save = async (event) => {
     if (!current.value || !next.value) {
       error.textContent = 'Fill in every box';
       return;
     }
+    const pinMode = mode === 'pin';
     if (next.value !== confirm.value) {
-      error.textContent = usesPassword
-        ? 'The two new passwords do not match'
-        : 'The two new PINs do not match';
+      error.textContent = pinMode ? 'The two new PINs do not match' : 'The two new passwords do not match';
+      return;
+    }
+    if (pinMode && isAdmin && !/^\d{6,10}$/.test(next.value)) {
+      error.textContent = 'Your PIN must be 6 to 10 digits';
       return;
     }
 
-    if (usesPassword && next.value.length < 10) {
+    if (!pinMode && next.value.length < 10) {
       error.textContent = 'The new password must be at least 10 characters';
       return;
     }
-    if (usesPassword && /^\d+$/.test(next.value)) {
+    if (!pinMode && /^\d+$/.test(next.value)) {
       error.textContent = 'A password of only digits is a PIN. Include some words or letters.';
       return;
     }
@@ -67,15 +89,14 @@ export function openAccountDialog({ role, name, email: myEmail, isRecovery, canA
         // reaches the server in the clear.
         const params = await api.passwordSalt(myEmail);
         const currentPasswordKey = await deriveLoginKey(current.value, params.salt, params.iterations);
-        await api.changeCredentials({
-          currentPasswordKey,
-          ...(await prepareNewPassword(next.value)),
-        });
+        await api.changeCredentials(pinMode
+          ? { currentPasswordKey, newPin: next.value }
+          : { currentPasswordKey, ...(await prepareNewPassword(next.value)) });
       } else {
         await api.changeCredentials({ currentPin: current.value, newPin: next.value });
       }
 
-      toast(usesPassword ? 'Password changed' : 'PIN changed', 'good');
+      toast(pinMode ? (isAdmin ? 'PIN saved: you can sign in with it on the keypad' : 'PIN changed') : 'Password changed', 'good');
       dialog.close();
     } catch (err) {
       error.textContent = err.message;
@@ -95,18 +116,18 @@ export function openAccountDialog({ role, name, email: myEmail, isRecovery, canA
             + 'with that.'),
         )))
     : h('div',
-      h('p.muted', { style: { fontSize: '.85rem' } },
-        usesPassword
-          ? 'Choose something long. It does not need to be complicated — a few unrelated words is stronger than one word with symbols in it.'
-          : 'Pick a PIN only you know. Everyone needs a different one, so the day sheets show who entered them.'),
+      isAdmin ? h('nav.page-tabs', { 'aria-label': 'What to change', style: { marginBottom: '.6rem' } }, modeButtons) : null,
+      intro,
       h('label.field', h('span', usesPassword ? 'Current password' : 'Current PIN'), current),
-      h('label.field', h('span', usesPassword ? 'New password' : 'New PIN'), next),
+      h('label.field', nextLabel, next),
       h('label.field', h('span', 'Repeat it'), confirm),
       error,
       h('div.btn-row', { style: { justifyContent: 'flex-end' } },
         h('button', { onclick: () => dialog.close() }, 'Cancel'),
-        h('button.btn-primary', { onclick: save }, usesPassword ? 'Change password' : 'Change PIN'),
+        saveButton,
       ));
+  saveButton.addEventListener('click', save);
+  paintMode();
 
   const dialog = h('dialog', {
     style: {

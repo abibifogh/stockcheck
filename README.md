@@ -153,7 +153,7 @@ unresolved rather than quietly clearing itself.
 
 | Feature | What it does |
 |---|---|
-| **People** | Individual accounts with their own list of sections they can open, enforced on the server rather than just hidden in the menu. Administrators sign in with an email address and password; cooks and managers use a PIN. |
+| **People** | Individual accounts with their own list of sections they can open, enforced on the server rather than just hidden in the menu. Administrators sign in with an email address and password, and may also be given a PIN of 6 to 10 digits to sign in quickly (optional; removable in their account). Everyone else uses a PIN of 4 to 10 digits. A PIN set before somebody became an administrator stops working when they are promoted. |
 | **Closed periods** | Lock a date range once it has been reported on. Nothing inside it can be added, changed or deleted — by anyone, including an administrator, until it is reopened. Each month also closes by itself on the 7th of the month after (October on 7 November); the first six days are the time to finish it. The day can be changed, or switched off, under **Users & data → Closed periods**. Administrators are told when a month closes, with anything from it still waiting (prices, corrections, counts). A month reopened with **Reopen** is not closed again by itself. Odoo changes to a line in a closed month are not applied; administrators are told instead. |
 | **Bulk entry** | Download a spreadsheet template, fill in a backlog, upload it. Always previews before it writes. |
 | **Daily email** | A summary of each submitted day, with the analysis, to whichever addresses you choose. |
