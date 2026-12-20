@@ -78,3 +78,55 @@ export async function partitionByLock(db, days) {
   }
   return { writable, blocked };
 }
+
+const nextDay = (day) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+const previousDay = (day) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+};
+
+/**
+ * The first day anything was recorded: where "everything up to" starts.
+ * Null when nothing has been recorded yet. Tolerates tables not created yet.
+ */
+export async function firstRecordedDay(db) {
+  const tables = ['service_days', 'usage', 'purchases', 'production', 'stock_counts', 'store_requests', 'store_scraps'];
+  const days = await Promise.all(tables.map((t) => db.prepare(`SELECT MIN(day) AS day FROM ${t}`).first()
+    .then((r) => r?.day ?? null, () => null)));
+  return days.filter(Boolean).sort()[0] ?? null;
+}
+
+/** The days from `from` to `to` that no lock covers, as [from, to] ranges. */
+export function uncoveredRanges(locks, from, to) {
+  const gaps = [];
+  let cursor = from;
+  for (const l of [...locks].sort((a, b) => (a.from_day < b.from_day ? -1 : 1))) {
+    if (cursor > to) break;
+    if (l.to_day < cursor || l.from_day > to) continue;
+    if (l.from_day > cursor) gaps.push([cursor, previousDay(l.from_day)]);
+    if (l.to_day >= cursor) cursor = nextDay(l.to_day);
+  }
+  if (cursor <= to) gaps.push([cursor, to]);
+  return gaps;
+}
+
+/**
+ * The last day of the unbroken run of closed days that starts at the first
+ * recorded day: "everything up to this date is closed". Null when the first
+ * day is not closed.
+ */
+export function closedThrough(locks, first) {
+  if (!first || !locks.length) return null;
+  if (uncoveredRanges(locks, first, first).length) return null;
+  let end = first;
+  for (;;) {
+    const covering = locks.filter((l) => l.from_day <= nextDay(end) && l.to_day > end);
+    if (!covering.length) return end;
+    end = covering.reduce((m, l) => (l.to_day > m ? l.to_day : m), end);
+  }
+}
