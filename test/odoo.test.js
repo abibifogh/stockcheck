@@ -7,6 +7,7 @@ import {
   OdooError, cleanKey, configProblem, odooConfig, parsePoNumbers, poName, readOrders, testConnection,
 } from '../src/lib/odoo.js';
 import { importOrders, preview, saveMappings } from '../src/routes/odoo.js';
+import { addDays, todayIn } from '../src/util/dates.js';
 
 /**
  * Purchase orders pulled in from Odoo.
@@ -425,6 +426,22 @@ test('a closed period is respected, and the order says why it was left out', asy
   const moved = await call(importOrders, db, { pos: 'P02433', days: { P02433: '2026-11-02' } });
   assert.equal(moved.recorded, 2);
   assert.equal(sqlite.prepare('SELECT DISTINCT day FROM purchases').get().day, '2026-11-02');
+});
+
+test('an order cannot be recorded on a day after today, and it says so', async () => {
+  const { db, sqlite } = database();
+  const tomorrow = addDays(todayIn('Africa/Accra'), 1);
+  const result = await call(importOrders, db, {
+    pos: 'P02433', mappings: [EGGS_BY_CRATE, BREAD], days: { P02433: tomorrow },
+  });
+  assert.equal(result.recorded, 0);
+  assert.equal(result.orders[0].refused, `${tomorrow} is in the future. Choose today or an earlier day.`);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM purchases').get().n, 0);
+
+  // On its own date in Odoo, which has passed, it goes in.
+  const again = await call(importOrders, db, { pos: 'P02433' });
+  assert.equal(again.recorded, 2);
+  assert.equal(sqlite.prepare('SELECT DISTINCT day FROM purchases').get().day, '2026-10-14');
 });
 
 test('the prices recorded are Odoo’s, whatever the request says', async () => {

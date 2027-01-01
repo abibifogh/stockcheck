@@ -234,7 +234,14 @@ full one — otherwise every Tuesday would report a 70% collapse in spend. The
 same applies to month-to-date.
 
 **Missing comparisons stay missing.** Where there is no history to compare
-against, the reports say so rather than printing a confident "0% change".
+against, the reports say so rather than printing a confident "0% change". A
+week or month with nothing recorded in it yet says so too, on the screen and in
+the report Insight asks for (`noData`), instead of reading as 100% down on the
+one before. Once its first day is saved it is compared like any other.
+
+**Nothing is dated after today.** A morning sheet, a delivery, a stock count, a
+bulk-entry row and an Odoo import are all refused for a day after today, where
+the property is. Any earlier day is accepted, unless its period is closed.
 
 **A recorded day does not change quietly.** Once a day has been submitted, a
 cook re-submitting it does not overwrite anything — the proposal is parked and
@@ -385,7 +392,8 @@ How it behaves:
 - **The price is what was paid**: the line subtotal over the quantity, before
   tax, so a discount on the line is included.
 - **The date** defaults to the order date in Odoo and can be changed per order
-  before importing. Closed periods are respected.
+  before importing. Closed periods are respected, and a date after today is
+  refused: choose today or an earlier day.
 - **Importing the same PO again is safe.** Lines already recorded are skipped,
   so an order imported with two products still unmatched can be imported again
   once they are, and only those two come across.

@@ -32,9 +32,11 @@ export async function renderWeekly(params) {
     printButton({
       title: `Breakfast week — ${fmtDay(data.weekStart)} to ${fmtDay(data.weekEnd)}`,
       subtitle: `${cur.servedDays} service days · ${fmtNum(cur.guests, 0)} guests`,
-      note: data.partial.isPartial
-        ? `${data.partial.note}, so the comparison with last week is like for like.`
-        : 'Compared against the previous week, day for day.',
+      note: data.noData
+        ? 'Nothing has been recorded for this week yet.'
+        : data.partial.isPartial
+          ? `${data.partial.note}, so the comparison with last week is like for like.`
+          : 'Compared against the previous week, day for day.',
     }),
     h('button.btn-sm', {
       // Carry the same elapsed-day alignment this view used, so a week still
@@ -48,17 +50,26 @@ export async function renderWeekly(params) {
     exportButton(api.exportUrl('daily', data.weekStart, data.weekEnd), 'Export week'),
   );
 
-  const partialBanner = data.partial.isPartial
+  // A week with no sheet in it says so, instead of showing a drop to zero.
+  const partialBanner = data.noData
     ? h('div.alert.info', { style: { marginBottom: '1rem' } },
       h('span.alert-icon', 'ℹ️'),
       h('div',
-        h('div.alert-title', 'This week is still running'),
+        h('div.alert-title', 'Nothing recorded for this week yet'),
         h('div.alert-detail',
-          `${data.partial.note}, so the comparison is like for like. A full week last week came to ${fmtMoney(data.previousFullWeek.cost, { compact: true })} across ${fmtNum(data.previousFullWeek.guests, 0)} guests.`),
+          'No morning sheet has been saved for any day of this week, so there is nothing to compare with last week. The figures appear when the first day is saved.'),
       ))
-    : null;
+    : data.partial.isPartial
+      ? h('div.alert.info', { style: { marginBottom: '1rem' } },
+        h('span.alert-icon', 'ℹ️'),
+        h('div',
+          h('div.alert-title', 'This week is still running'),
+          h('div.alert-detail',
+            `${data.partial.note}, so the comparison is like for like. A full week last week came to ${fmtMoney(data.previousFullWeek.cost, { compact: true })} across ${fmtNum(data.previousFullWeek.guests, 0)} guests.`),
+        ))
+      : null;
 
-  const vsPrev = (text) => (data.hasComparison ? text : 'no comparable history yet');
+  const vsPrev = (text) => (data.noData ? 'nothing recorded yet' : data.hasComparison ? text : 'no comparable history yet');
 
   const tiles = h('div.grid.grid-4', { style: { marginBottom: '1rem' } },
     statTile({
