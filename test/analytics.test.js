@@ -290,6 +290,44 @@ test('with no prior history the comparison is reported as unknown, not as zero c
   assert.equal(week.deltas.costPerGuest, null);
 });
 
+test('a week with nothing recorded in it yet has no figures, not a 100% drop', () => {
+  // Sheets up to Sunday 3 January 2027. The week of Monday the 4th is empty.
+  const before = build(steadyDataset({ days: 34, start: '2026-12-01' }));
+  const empty = weeklyInsights(before, '2027-01-04');
+
+  assert.equal(empty.noData, true);
+  assert.equal(empty.hasComparison, false);
+  assert.deepEqual(empty.deltas, { guests: null, cost: null, costPerGuest: null, revenue: null, outsiders: null });
+  assert.equal(empty.partial.isPartial, false, 'an empty week is not "the first day of each week"');
+  assert.equal(empty.partial.note, null);
+  assert.equal(empty.current.guests, 0);
+  assert.equal(empty.previousFullWeek.guests, 350, 'last week is still there to read');
+
+  // Monday's sheet is saved: the week is compared day for day, as before.
+  const after = build(steadyDataset({ days: 35, start: '2026-12-01' }));
+  const started = weeklyInsights(after, '2027-01-04');
+  assert.equal(started.noData, false);
+  assert.equal(started.hasComparison, true);
+  assert.equal(started.partial.isPartial, true);
+  assert.equal(started.partial.elapsedDays, 1);
+  assert.equal(started.current.guests, 50);
+  assert.equal(started.previous.guests, 50);
+  assert.equal(started.deltas.guests, 0);
+});
+
+test('the week over the new year is one week, and is compared as one', () => {
+  // Monday 28 December 2026 to Sunday 3 January 2027, recorded to the 1st.
+  const ds = build(steadyDataset({ days: 32, start: '2026-12-01' }));
+  const week = weeklyInsights(ds, '2027-01-01');
+
+  assert.deepEqual([week.weekStart, week.weekEnd], ['2026-12-28', '2027-01-03']);
+  assert.equal(week.noData, false);
+  assert.equal(week.partial.elapsedDays, 5);
+  assert.deepEqual(week.previousCompared, { from: '2026-12-21', to: '2026-12-25' });
+  assert.equal(week.current.guests, 250);
+  assert.equal(week.previous.guests, 250);
+});
+
 test('a day with no guests does not report a -100% swing against its baseline', () => {
   const base = steadyDataset();
   for (const row of base.serviceDays) {
@@ -338,6 +376,39 @@ test('a partial month is projected from the days actually recorded', () => {
   assert.equal(month.projection.elapsedDays, 10);
   assert.equal(month.projection.totalDays, 31);
   assert.equal(month.projection.projectedGuests, Math.round((500 / 10) * 31));
+});
+
+test('a month with nothing recorded in it yet has no figures, not a 100% drop', () => {
+  // The whole of December 2026 and nothing after: January 2027 on the morning
+  // of the 1st, before the first sheet.
+  const before = build(steadyDataset({ days: 31, start: '2026-12-01' }));
+  const empty = monthlyInsights(before, '2027-01');
+
+  assert.equal(empty.noData, true);
+  assert.equal(empty.hasComparison, false);
+  assert.deepEqual(empty.deltas, { guests: null, cost: null, costPerGuest: null, revenue: null });
+  assert.equal(empty.current.guests, 0);
+  assert.equal(empty.projection, null);
+  assert.equal(empty.previousFullMonth.month, '2026-12');
+  assert.equal(empty.previousFullMonth.guests, 31 * 50, 'December is still there to read');
+
+  // The sheet for 1 January is saved: month to date, against 1 December.
+  const after = build(steadyDataset({ days: 32, start: '2026-12-01' }));
+  const started = monthlyInsights(after, '2027-01');
+  assert.equal(started.noData, false);
+  assert.equal(started.hasComparison, true);
+  assert.equal(started.partial.isPartial, true);
+  assert.equal(started.partial.elapsedDays, 1);
+  assert.equal(started.current.guests, 50);
+  assert.deepEqual([started.previous.from, started.previous.to], ['2026-12-01', '2026-12-01']);
+  assert.equal(started.previous.guests, 50);
+  assert.equal(started.deltas.guests, 0);
+
+  // December itself, read from January, is a complete month as it always was.
+  const december = monthlyInsights(after, '2026-12');
+  assert.equal(december.noData, false);
+  assert.equal(december.partial.isPartial, false);
+  assert.equal(december.current.guests, 31 * 50);
 });
 
 test('month to date is compared against the same stretch of the previous month', () => {

@@ -74,3 +74,20 @@ test('a month: the app’s own month report', async () => {
   assert.equal(out.insights.month, '2026-10');
   assert.ok(out.suppliers.some((s) => s.name === 'Last week’s'));
 });
+
+test('a month or week with nothing recorded is sent as having no figures, not as 100% down', async () => {
+  // October has sheets; November has none. Insight must not be told November fell to nothing.
+  const month = await (await ask({ period: 'month', month: '2026-11' })).json();
+  assert.equal(month.insights.noData, true);
+  assert.equal(month.insights.hasComparison, false);
+  assert.deepEqual(month.insights.deltas, { guests: null, cost: null, costPerGuest: null, revenue: null });
+
+  const week = await (await ask({ period: 'week', week: '2026-10-28' })).json();
+  assert.equal(week.insights.noData, true);
+  assert.equal(week.insights.hasComparison, false);
+  assert.equal(week.insights.deltas.cost, null);
+
+  // A period with sheets in it is sent as before.
+  const recorded = await (await ask({ period: 'week', week: '2026-10-21' })).json();
+  assert.equal(recorded.insights.noData, false);
+});

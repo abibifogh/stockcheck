@@ -2,7 +2,7 @@ import {
   HttpError, badRequest, bool, int, isMissingTable, json, notFound, num, readJson,
   rethrowConstraint, str,
 } from '../lib/http.js';
-import { assertDayWritable } from '../lib/locks.js';
+import { assertDayNotAhead, assertDayWritable } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
 import { loadDataset } from '../lib/analytics.js';
 import { announce, readSettings } from '../lib/notify.js';
@@ -393,6 +393,7 @@ export async function createPurchase(ctx) {
   const body = await readJson(ctx.request);
   const day = str(body.day, 'Date', { required: true, max: 10 });
   if (!isDay(day)) throw badRequest('Invalid date');
+  await assertDayNotAhead(ctx.db, day);
   await assertDayWritable(ctx.db, day);
 
   const ingredientId = int(body.ingredient_id, 'Ingredient', { min: 1, required: true });
@@ -460,6 +461,7 @@ export async function createDelivery(ctx) {
   const day = str(body.day, 'Date', { required: true, max: 10 });
   if (!isDay(day)) throw badRequest('Invalid date');
 
+  await assertDayNotAhead(ctx.db, day);
   await assertDayWritable(ctx.db, day);
 
   const note = str(body.note, 'Note', { max: 500 });
@@ -575,6 +577,7 @@ export async function createStockCount(ctx) {
   const body = await readJson(ctx.request);
   const day = str(body.day, 'Date', { required: true, max: 10 });
   if (!isDay(day)) throw badRequest('Invalid date');
+  await assertDayNotAhead(ctx.db, day);
   await assertDayWritable(ctx.db, day);
 
   const counts = Array.isArray(body.counts) ? body.counts : [];

@@ -35,9 +35,11 @@ export async function renderMonthly(params) {
       title: `Breakfast report — ${data.label}`,
       subtitle: `${fmtDay(data.from)} to ${fmtDay(data.to)} · ${cur.servedDays} service days · `
         + `${fmtNum(cur.guests, 0)} guests`,
-      note: data.partial.isPartial
-        ? `Month to date. ${data.partial.note}.`
-        : 'A complete month, compared against the one before it.',
+      note: data.noData
+        ? 'Nothing has been recorded for this month yet.'
+        : data.partial.isPartial
+          ? `Month to date. ${data.partial.note}.`
+          : 'A complete month, compared against the one before it.',
     }),
     exportButton(api.exportUrl('daily', data.from, data.to), 'Daily CSV'),
     h('button.btn-sm', {
@@ -52,7 +54,7 @@ export async function renderMonthly(params) {
 
   // With no history in the previous month there is nothing to compare against,
   // and saying so is more useful than printing a confident zero.
-  const vsPrev = (text) => (data.hasComparison ? text : 'no comparable history yet');
+  const vsPrev = (text) => (data.noData ? 'nothing recorded yet' : data.hasComparison ? text : 'no comparable history yet');
 
   const tiles = h('div.grid.grid-4', { style: { marginBottom: '1rem' } },
     statTile({
@@ -87,15 +89,24 @@ export async function renderMonthly(params) {
     }),
   );
 
-  const partialBanner = data.partial.isPartial
+  // A month with no sheet in it says so, instead of showing a drop to zero.
+  const partialBanner = data.noData
     ? h('div.alert.info', { style: { marginBottom: '1rem' } },
       h('span.alert-icon', 'ℹ️'),
       h('div',
-        h('div.alert-title', 'Month to date'),
+        h('div.alert-title', 'Nothing recorded for this month yet'),
         h('div.alert-detail',
-          `${data.partial.elapsedDays} of ${data.partial.totalDays} days recorded. ${data.partial.note}. The full previous month came to ${fmtMoney(data.previousFullMonth.cost, { compact: true })}.`),
+          'No morning sheet has been saved for any day of this month, so there is nothing to compare with last month. The figures appear when the first day is saved.'),
       ))
-    : null;
+    : data.partial.isPartial
+      ? h('div.alert.info', { style: { marginBottom: '1rem' } },
+        h('span.alert-icon', 'ℹ️'),
+        h('div',
+          h('div.alert-title', 'Month to date'),
+          h('div.alert-detail',
+            `${data.partial.elapsedDays} of ${data.partial.totalDays} days recorded. ${data.partial.note}. The full previous month came to ${fmtMoney(data.previousFullMonth.cost, { compact: true })}.`),
+        ))
+      : null;
 
   const projectionCard = data.projection
     ? card('Where the month is heading', { note: `${data.projection.elapsedDays} of ${data.projection.totalDays} days recorded` },

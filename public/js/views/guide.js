@@ -315,7 +315,8 @@ const SECTIONS = [
           + 'Nothing is overwritten: it goes to a manager, who sees exactly what would change and '
           + 'accepts or rejects it, and until they accept it the original figures stand.'),
         h('span', h('strong', 'An older day:'), ' use the date arrows at the top to go back. If the day '
-          + 'is in a closed period you will see a padlock message, and an administrator has to reopen it.'),
+          + 'is in a closed period you will see a padlock message, and an administrator has to reopen it. '
+          + 'A day after today cannot be recorded.'),
       ),
       note('Why the extra step?', 'Once a day has been reported on, its numbers should not change quietly. '
         + 'You are usually right — but “usually” is not enough once someone has acted on the figures.'),
@@ -387,7 +388,8 @@ const SECTIONS = [
           + 'are compared with the first nine days of July, never with the whole of it — otherwise every '
           + 'month would look like a huge saving right up until the day it ended.'),
         h('span', h('strong', 'Where there is no history, it says so'), ' rather than showing a confident '
-          + '“0% change”.'),
+          + '“0% change”. A week or month with nothing recorded in it yet says that too, and is not shown as '
+          + '100% down on the one before.'),
         h('span', h('strong', 'Outside guests'), ' eat the same food, so what they cost you is the '
           + 'per-guest food cost times their number. The month view tells you the fee at which they '
           + 'break even.'),
@@ -673,7 +675,8 @@ const SECTIONS = [
     lead: 'The habit that decides whether the money figures mean anything.',
     render: () => h('div',
       steps(
-        h('span', 'Go to ', h('strong', 'Purchases'), ' and set the delivery date and supplier.'),
+        h('span', 'Go to ', h('strong', 'Purchases'), ' and set the delivery date and supplier. The date is '
+          + 'today or an earlier day: a delivery cannot be dated in the future.'),
         h('span', 'Add a line for each item on the delivery note. The unit cost fills in with what you '
           + 'last paid, and the previous price is shown beside it — change it if the price has moved.'),
         h('span', 'Tap ', h('strong', '+ Add another item'), ' for as many lines as the note has.'),
@@ -763,7 +766,8 @@ const SECTIONS = [
           + 'ingredient it is, and how many of that ingredient one Odoo unit holds — a crate of 30 eggs is 30. '
           + 'If it is not a breakfast item at all, tap ', h('strong', 'Not breakfast'), '. You are only ever '
           + 'asked once per product.'),
-        h('span', 'Check the date each order will be recorded on, then tap ', h('strong', 'Import'), '.'),
+        h('span', 'Check the date each order will be recorded on, then tap ', h('strong', 'Import'), '. '
+          + 'If Odoo dates an order after today, choose today or an earlier day.'),
       ),
       note('Safe to repeat.', 'Importing a PO that has already come across records nothing twice. Anything '
         + 'you left unmatched is brought in the next time you import that PO, once it is matched.'),
@@ -846,7 +850,8 @@ const SECTIONS = [
       h('h3', { style: { marginTop: '1.1rem' } }, 'A count is a claim. Accepting it is what makes it true.'),
       steps(
         h('span', h('strong', 'Count the shelf'), ' and enter the figures. You do not have to do the '
-          + 'whole store; enter what you counted.'),
+          + 'whole store; enter what you counted. The count is dated today or an earlier day, never a day '
+          + 'that has not come.'),
         h('span', h('strong', 'Nothing moves yet.'), ' The count goes into a queue with what the book '
           + 'says beside it, and what the difference is worth.'),
         h('span', h('strong', 'An administrator accepts or rejects it.'), ' Accepting corrects the '

@@ -1,4 +1,5 @@
-import { HttpError, isMissingTable } from './http.js';
+import { HttpError, badRequest, isMissingTable } from './http.js';
+import { todayIn } from '../util/dates.js';
 
 /**
  * Closed periods.
@@ -51,6 +52,36 @@ export async function assertDayWritable(db, day) {
       `${day} is inside a closed period — ${describe(lock)}. An administrator must unlock it first.`,
       { lock },
     );
+  }
+}
+
+/** Today where the property is, from its own timezone setting. */
+export async function propertyToday(db) {
+  try {
+    const rows = await db.prepare("SELECT key, value FROM settings WHERE key = 'timezone'").all();
+    const timezone = (rows.results ?? []).find((r) => r.key === 'timezone')?.value;
+    return todayIn(timezone || 'UTC');
+  } catch (err) {
+    if (isMissingTable(err)) return todayIn('UTC');
+    throw err;
+  }
+}
+
+/**
+ * Refuse a write dated after today.
+ *
+ * A morning sheet, a delivery or a stock count says what has happened, so
+ * none of them can be dated tomorrow. A date that slips a year ahead does real
+ * damage: it becomes the latest recorded day, which every report opens on, and
+ * its stock sits in the book before it has arrived. Only days ahead are
+ * refused. An earlier day is how a late sheet or a late delivery is caught up.
+ *
+ * `today` is for tests; otherwise it is today where the property is.
+ */
+export async function assertDayNotAhead(db, day, { today = null } = {}) {
+  const now = today ?? await propertyToday(db);
+  if (day > now) {
+    throw badRequest(`${day} is in the future. Choose today or an earlier day.`);
   }
 }
 

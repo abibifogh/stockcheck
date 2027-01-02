@@ -35,15 +35,10 @@ APP_NAME = "Nice Operation"
 pattern = "breakfast.niceoperation.com"
 custom_domain = true
 
-# Once a day, early enough that a due stock count is announced before the shift
-# starts. 06:00 UTC is 06:00 in Accra — cron expressions are always UTC.
-# No Cron Trigger. The hourly tick existed for the maintenance store — opening
-# scheduled counts and chasing tools that had not come back — and both went with
-# it. The breakfast unit has nothing that happens on a clock rather than when
-# somebody presses a button.
-
-# Once a day, a little after midnight UTC: close any month that is due
-# (src/lib/autoclose.js; by default on the 7th of the month after).
+# The one thing here that runs on a clock. Once a day at 00:23 UTC, which is
+# 00:23 in Accra (cron expressions are always UTC): close any month that is due
+# (src/lib/autoclose.js; by default on the 7th of the month after). Everything
+# else happens when somebody presses a button.
 [triggers]
 crons = ["23 0 * * *"]
 

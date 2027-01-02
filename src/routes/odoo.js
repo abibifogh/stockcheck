@@ -1,7 +1,7 @@
 import {
   HttpError, badRequest, bool, int, isMissingTable, json, num, readJson, str,
 } from '../lib/http.js';
-import { assertDayWritable } from '../lib/locks.js';
+import { assertDayNotAhead, assertDayWritable } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
 import { deliveryPlacer } from '../lib/store.js';
 import { announceHolds, holdLine, priceGate } from '../lib/prices.js';
@@ -477,6 +477,9 @@ export async function importOrders(ctx) {
         continue;
       }
       try {
+        // An order dated ahead in Odoo is still a delivery: not after today.
+        // eslint-disable-next-line no-await-in-loop
+        await assertDayNotAhead(ctx.db, day);
         // eslint-disable-next-line no-await-in-loop
         await assertDayWritable(ctx.db, day);
       } catch (err) {

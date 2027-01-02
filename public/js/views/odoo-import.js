@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { can, state } from '../app.js';
-import { fmtDay, fmtMoney, fmtNum, h, mount, toast } from '../util.js';
+import { fmtDay, fmtMoney, fmtNum, h, mount, toast, todayISO } from '../util.js';
 import { card, table } from './components.js';
 
 /**
@@ -214,6 +214,7 @@ export async function odooImportCard({ onImported }) {
 
     const day = h('input', {
       type: 'date',
+      max: todayISO(),
       value: days[order.name] ?? order.orderedOn ?? '',
       onchange: (e) => { days[order.name] = e.target.value; },
     });

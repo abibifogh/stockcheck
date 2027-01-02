@@ -604,7 +604,12 @@ export function weeklyInsights(ds, weekStart) {
   // elapsed days are compared, against the same weekdays a week earlier.
   const lastRecorded = ds.recordedDays.at(-1) ?? end;
   const elapsedCount = Math.max(1, days.filter((d) => d <= lastRecorded).length);
-  const isPartial = elapsedCount < 7;
+
+  // A week with no sheet in it at all has nothing to compare. Held against
+  // last week its zeros read as a 100% drop in everything, every Monday until
+  // the first sheet is saved. So it is reported as having no figures yet.
+  const noData = !days.some((d) => ds.serviceByDay.has(d));
+  const isPartial = !noData && elapsedCount < 7;
 
   const comparedDays = days.slice(0, elapsedCount);
   const prevDays = rangeDays(prevStart, prevEnd);
@@ -692,17 +697,20 @@ export function weeklyInsights(ds, weekStart) {
     // week held against a whole one.
     compared: { from: comparedDays[0], to: comparedDays[comparedDays.length - 1] },
     previousCompared: { from: prevComparedDays[0], to: prevComparedDays[prevComparedDays.length - 1] },
+    // Nothing recorded in this week yet: the changes below are all null and
+    // there is no comparison, rather than a drop to zero.
+    noData,
     current: stripMetrics(current),
     previous: stripMetrics(previous),
     previousFullWeek: stripMetrics(previousFull),
     deltas: {
-      guests: delta(previous.guests, current.guests),
-      cost: delta(previous.cost, current.cost),
-      costPerGuest: delta(previous.costPerGuest, current.costPerGuest),
-      revenue: delta(previous.revenue, current.revenue),
-      outsiders: delta(previous.outside, current.outside),
+      guests: noData ? null : delta(previous.guests, current.guests),
+      cost: noData ? null : delta(previous.cost, current.cost),
+      costPerGuest: noData ? null : delta(previous.costPerGuest, current.costPerGuest),
+      revenue: noData ? null : delta(previous.revenue, current.revenue),
+      outsiders: noData ? null : delta(previous.outside, current.outside),
     },
-    hasComparison: previous.servedDays > 0,
+    hasComparison: !noData && previous.servedDays > 0,
     series: days.map((d) => {
       const m = dayMetrics(ds, d);
       const p = dayMetrics(ds, addDays(d, -7));
@@ -774,6 +782,11 @@ export function monthlyInsights(ds, month) {
   // saving. Comparisons run over the same number of elapsed days.
   const lastRecorded = ds.recordedDays.at(-1) ?? to;
   const partialMonth = lastRecorded < to && monthOf(lastRecorded) === month;
+
+  // A month with no sheet in it at all is not a finished month that came to
+  // nothing. It has no figures yet, so it is not compared: otherwise the first
+  // of the month, before the first sheet, reads as 100% down on last month.
+  const noData = !days.some((d) => ds.serviceByDay.has(d));
   const elapsedDays = partialMonth ? diffDays(from, lastRecorded) + 1 : days.length;
   const prevComparedDays = prevDays.slice(0, Math.min(elapsedDays, prevDays.length));
 
@@ -847,6 +860,9 @@ export function monthlyInsights(ds, month) {
     // The slice of this month with figures in it, and the matching slice of
     // last month it was measured against.
     compared: { from, to: partialMonth ? lastRecorded : to },
+    // Nothing recorded in this month yet: the changes below are all null and
+    // there is no comparison, rather than a drop to zero.
+    noData,
     current: stripMetrics(current),
     previous: {
       ...stripMetrics(previous),
@@ -859,12 +875,12 @@ export function monthlyInsights(ds, month) {
       from: prevBounds.from, to: prevBounds.to,
     },
     deltas: {
-      guests: delta(previous.guests, current.guests),
-      cost: delta(previous.cost, current.cost),
-      costPerGuest: delta(previous.costPerGuest, current.costPerGuest),
-      revenue: delta(previous.revenue, current.revenue),
+      guests: noData ? null : delta(previous.guests, current.guests),
+      cost: noData ? null : delta(previous.cost, current.cost),
+      costPerGuest: noData ? null : delta(previous.costPerGuest, current.costPerGuest),
+      revenue: noData ? null : delta(previous.revenue, current.revenue),
     },
-    hasComparison: previous.servedDays > 0,
+    hasComparison: !noData && previous.servedDays > 0,
     inventory: {
       purchaseValue,
       usageValue: current.cost,

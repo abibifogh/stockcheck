@@ -3,7 +3,7 @@ import { entryHints, loadDataset } from '../lib/analytics.js';
 import { notifyDaySubmitted } from '../lib/email.js';
 import { pingDaySubmitted } from '../lib/push.js';
 import { announce, notify, readSettings } from '../lib/notify.js';
-import { assertDayWritable, lockCovering, locksFor } from '../lib/locks.js';
+import { assertDayNotAhead, assertDayWritable, lockCovering, locksFor } from '../lib/locks.js';
 import { isDay, todayIn } from '../util/dates.js';
 
 /**
@@ -121,6 +121,7 @@ export async function saveDay(ctx, day) {
   const { db, session } = ctx;
   const body = await readJson(ctx.request);
 
+  await assertDayNotAhead(db, day);
   await assertDayWritable(db, day);
 
   const inhouse = int(body.inhouse_guests, 'In-house guests', { min: 0, max: 100000, fallback: 0 });

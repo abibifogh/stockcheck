@@ -166,7 +166,7 @@ function deliveryForm({ suppliers, supplierMode, lastCosts, onSaved }) {
   const ingredients = state.catalog.ingredients.filter((i) => i.active);
   const currency = state.settings.currency || 'GHS';
 
-  const day = h('input', { type: 'date', value: todayISO() });
+  const day = h('input', { type: 'date', value: todayISO(), max: todayISO() });
   const note = h('input', { type: 'text', placeholder: 'Invoice number, driver…' });
   // Where it went. Only once the storeroom exists; the setting is the default,
   // and bread dropped at the kitchen door can still go straight there.

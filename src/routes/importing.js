@@ -1,5 +1,5 @@
 import { badRequest, bool, csvResponse, json, readJson, str } from '../lib/http.js';
-import { partitionByLock } from '../lib/locks.js';
+import { partitionByLock, propertyToday } from '../lib/locks.js';
 import { isDay } from '../util/dates.js';
 
 /**
@@ -159,6 +159,9 @@ export async function importDays(ctx) {
   const existingRows = await ctx.db.prepare('SELECT day, submitted_at FROM service_days').all();
   const existing = new Map((existingRows.results ?? []).map((r) => [r.day, r]));
 
+  // A sheet says what was served, so no row can be dated after today.
+  const today = await propertyToday(ctx.db);
+
   const plan = [];
   const errors = [];
   const seen = new Set();
@@ -169,6 +172,10 @@ export async function importDays(ctx) {
 
     if (!day) {
       errors.push({ line: lineNumber, message: `"${cells[dateIndex] ?? ''}" is not a date the importer recognises` });
+      return;
+    }
+    if (day > today) {
+      errors.push({ line: lineNumber, message: `${day} is in the future. Use today or an earlier day` });
       return;
     }
     if (seen.has(day)) {

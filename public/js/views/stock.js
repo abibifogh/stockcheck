@@ -441,7 +441,7 @@ async function loadBakery(host, reload) {
 }
 
 function countForm(onSaved, preset = []) {
-  const day = h('input', { type: 'date', value: todayISO() });
+  const day = h('input', { type: 'date', value: todayISO(), max: todayISO() });
   const rows = [];
   const rowsHost = h('div', { style: { display: 'grid', gap: '.5rem' } });
 
